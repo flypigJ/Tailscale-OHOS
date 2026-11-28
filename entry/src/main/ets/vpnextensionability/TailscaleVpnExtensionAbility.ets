@@ -225,6 +225,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private lastDebugDnsRebuildRequest: number = 0;
   private dnsRebuildInFlight: boolean = false;
   private dnsInternalRebuild: boolean = false;
+  private dnsBootstrapInFlight: boolean = false;
   private dnsRecoverWithoutTailnetDns: boolean = false;
   private dnsSystemApplied: boolean = false;
   private backendHandoffCompleted: boolean = false;
@@ -436,11 +437,21 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     let useTailnetDns: boolean = acceptTailnetDns || customDnsEnabled;
     this.customDnsActive = customDnsEnabled;
     let dnsDegradedZeroPhysical: boolean = false;
+    let dnsDegradedStartup: boolean = false;
+    let dnsStartupStage: string = 'preflight';
     let dnsBootstrapHandoff: boolean = false;
     let backendConfigText: string = '';
     try {
-      const physical: PhysicalDnsSnapshot | undefined = acceptTailnetDns && !customDnsEnabled ?
-        await PhysicalDnsService.read() : undefined;
+      let physical: PhysicalDnsSnapshot | undefined = undefined;
+      if (acceptTailnetDns && !customDnsEnabled) {
+        dnsStartupStage = 'physical_read';
+        try {
+          physical = await PhysicalDnsService.read();
+        } catch (_physicalError) {
+          this.recordDiagnosticEvent('vpn_dns_physical_read_failed', 'dns_startup');
+          physical = { networkId: 0, resolvers: [] };
+        }
+      }
       if (await this.stopCancelledStartup(startupConnection)) return;
       if (acceptTailnetDns && !customDnsEnabled && (physical === undefined || physical.resolvers.length === 0)) {
         useTailnetDns = false;
@@ -448,30 +459,69 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         const emptyPhysicalFallback: PhysicalDnsSnapshot = { networkId: 0, resolvers: [] };
         const resolvedPhysical: PhysicalDnsSnapshot = physical ?? emptyPhysicalFallback;
         this.dnsBaseFingerprint = JSON.stringify(resolvedPhysical);
+        dnsStartupStage = 'stage_fallback';
         await DnsRuntimeService.stage(false, [], [], []);
         if (await this.stopCancelledStartup(startupConnection)) return;
         this.dnsSystemPlan = undefined;
         backendConfigText = await this.restoreBackendVpnConfig();
       } else {
+        dnsStartupStage = 'stage';
         await DnsRuntimeService.stage(acceptTailnetDns, physical?.resolvers ?? [],
           customDnsEnabled ? DnsSettingsStore.upstreams(loadedCustomDns) : [],
           customDnsEnabled ? loadedCustomDns.searchDomains : []);
         if (await this.stopCancelledStartup(startupConnection)) return;
         if (useTailnetDns) {
+          dnsStartupStage = 'handoff';
           const handoff: string = this.dnsInternalRebuild ? 'OK' : await this.requestUiBackendHandoff();
           if (await this.stopCancelledStartup(startupConnection)) return;
           if (!handoff.startsWith('OK')) throw new Error('DNS identity handoff unavailable');
           dnsBootstrapHandoff = true;
           this.nativeStopPromise = undefined;
-          const started: string = nativeBridge.backendStart(this.serverStateRoot,
-            this.deviceModel(), this.harmonyOSHostinfoVersion(), controlSettings.controlURL);
-          const status: string = await this.waitForVpnBackend(started);
+          let compiledPlan: DnsSystemPlan | undefined = undefined;
+          this.dnsBootstrapInFlight = true;
+          try {
+            dnsStartupStage = 'bootstrap_backend';
+            const started: string = nativeBridge.backendStart(this.serverStateRoot,
+              this.deviceModel(), this.harmonyOSHostinfoVersion(), controlSettings.controlURL);
+            const status: string = await this.waitForVpnBackend(started);
+            if (await this.stopCancelledStartup(startupConnection)) return;
+            if (!status.includes('state=Running')) throw new Error('DNS bootstrap unavailable');
+            dnsStartupStage = 'dns_plan';
+            try {
+              compiledPlan = await this.waitForDnsSystemPlan();
+            } catch (planError) {
+              if (await this.stopCancelledStartup(startupConnection)) return;
+              if (customDnsEnabled) {
+                throw planError as Error;
+              }
+              this.recordDiagnosticEvent('vpn_dns_plan_degraded', 'dns_startup');
+            }
+          } finally {
+            this.dnsBootstrapInFlight = false;
+          }
           if (await this.stopCancelledStartup(startupConnection)) return;
-          if (!status.includes('state=Running')) throw new Error('DNS bootstrap unavailable');
-          this.dnsSystemPlan = await this.waitForDnsSystemPlan();
-          if (await this.stopCancelledStartup(startupConnection)) return;
-          this.dnsBaseFingerprint = JSON.stringify(physical);
-          backendConfigText = await nativeBridge.backendVpnConfigAsync();
+          if (compiledPlan === undefined || compiledPlan.state === 'not_required') {
+            dnsStartupStage = 'vpn_config';
+            backendConfigText = await nativeBridge.backendVpnConfigAsync();
+            if (await this.stopCancelledStartup(startupConnection)) return;
+            await this.stopNativeBackend();
+            this.nativeStopPromise = undefined;
+            if (await this.stopCancelledStartup(startupConnection)) return;
+            await DnsRuntimeService.stage(false, [], [], []);
+            if (await this.stopCancelledStartup(startupConnection)) return;
+            useTailnetDns = false;
+            this.dnsSystemPlan = undefined;
+            if (compiledPlan !== undefined) {
+              this.recordDiagnosticEvent('vpn_dns_not_required', 'dns_startup');
+            } else {
+              dnsDegradedStartup = true;
+            }
+          } else {
+            this.dnsSystemPlan = compiledPlan;
+            this.dnsBaseFingerprint = JSON.stringify(physical);
+            dnsStartupStage = 'vpn_config';
+            backendConfigText = await nativeBridge.backendVpnConfigAsync();
+          }
         } else {
           this.dnsSystemPlan = undefined;
           backendConfigText = await this.restoreBackendVpnConfig();
@@ -479,6 +529,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       }
     } catch (_error) {
       if (await this.stopCancelledStartup(startupConnection)) return;
+      this.recordDiagnosticEvent('vpn_dns_startup_failed', dnsStartupStage);
       await this.finishDestroyedBackend(startupConnection);
       this.dnsSystemPlan = undefined;
       this.writeDnsSystemStatus('unavailable', false);
@@ -565,11 +616,14 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
 
     try {
       if (this.dnsSystemPlan !== undefined) {
-        config.dnsAddresses = this.dnsSystemPlan.dnsAddresses.slice();
+        const planAddresses: string[] = this.dnsSystemPlan.dnsAddresses.slice();
+        const filteredAddresses: string[] = config.isIPv6Accepted ? planAddresses :
+          planAddresses.filter((address: string) => !address.includes(':'));
+        config.dnsAddresses = filteredAddresses.length > 0 ? filteredAddresses : planAddresses;
         config.searchDomains = this.dnsSystemPlan.searchDomains.slice();
       }
       const initialDnsState: string = useTailnetDns ? 'pending' :
-        ((dnsDegradedZeroPhysical || this.dnsRecoverWithoutTailnetDns) ? 'unavailable' : 'disabled');
+        ((dnsDegradedZeroPhysical || dnsDegradedStartup || this.dnsRecoverWithoutTailnetDns) ? 'unavailable' : 'disabled');
       this.writeDnsSystemStatus(initialDnsState, false);
       this.writeVpnConfigSummary(config);
       this.writeStatus('VPN probe TUN creation pending');
@@ -673,7 +727,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         throw new Error('DNS startup cancelled');
       }
       const plan: DnsSystemPlan = await DnsRuntimeService.read();
-      if (plan.state === 'ready' && plan.revision > 0 && plan.dnsAddresses.length > 0) return plan;
+      if ((plan.state === 'ready' && plan.revision > 0 && plan.dnsAddresses.length > 0) ||
+        (plan.state === 'not_required' && plan.revision > 0)) {
+        return plan;
+      }
       await new Promise<void>((resolve: () => void) => setTimeout(resolve, 100));
     }
     throw new Error('DNS plan unavailable');
@@ -2486,10 +2543,13 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private backendSnapshotMs: number = 0;
 
   private writeStatus(status: string): void {
-    this.currentVisibleStatus = this.dnsInternalRebuild &&
+    const maskRebuild: boolean = this.dnsInternalRebuild &&
       !(status.includes('state=Running') && status.includes('tun=true')) &&
-      !status.startsWith('FAILED') && !/disconnect|stopped|destroyed/i.test(status) ?
-      'VPN DNS restarting' : status;
+      !status.startsWith('FAILED') && !/disconnect|stopped|destroyed/i.test(status);
+    const maskBootstrapRunning: boolean = this.dnsBootstrapInFlight &&
+      status.includes('state=Running') && !status.includes('tun=true');
+    this.currentVisibleStatus = maskRebuild ? 'VPN DNS restarting' :
+      maskBootstrapRunning ? 'VPN DNS starting' : status;
     this.writeCurrentStatusHeartbeat();
   }
 

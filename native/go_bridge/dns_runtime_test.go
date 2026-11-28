@@ -95,3 +95,48 @@ func TestDNSRuntimeStaleUpdateCannotChangeAnotherSession(t *testing.T) {
 		t.Fatal("old session changed the current DNS base")
 	}
 }
+
+func TestDNSRuntimeNotRequiredPassthroughState(t *testing.T) {
+	d := &harmonyDNSConfigurator{}
+	if _, err := d.TransformDNSConfig(dns.Config{AcceptDNS: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetDNS(dns.OSConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	snap := d.snapshot("session")
+	if snap.State != "not_required" || snap.Revision == 0 || len(snap.DNSAddresses) != 0 || len(snap.SearchDomains) != 0 {
+		t.Fatalf("unexpected passthrough snapshot: %+v", snap)
+	}
+
+	d.invalidateOutput()
+	if got := d.snapshot("session").State; got != "unavailable" {
+		t.Fatalf("invalidateOutput kept state=%s", got)
+	}
+
+	if _, err := d.TransformDNSConfig(dns.Config{AcceptDNS: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetDNS(dns.OSConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.snapshot("session").State; got != "unavailable" {
+		t.Fatalf("AcceptDNS=false reported state=%s", got)
+	}
+
+	custom := &harmonyDNSConfigurator{customResolvers: []string{"192.0.2.53"}}
+	if _, err := custom.TransformDNSConfig(dns.Config{AcceptDNS: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := custom.SetDNS(dns.OSConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := custom.snapshot("session").State; got != "unavailable" {
+		t.Fatalf("custom DNS empty OSConfig reported state=%s", got)
+	}
+
+	d.Close()
+	if got := d.snapshot("session").State; got != "unavailable" {
+		t.Fatalf("closed configurator reported state=%s", got)
+	}
+}

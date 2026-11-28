@@ -137,6 +137,8 @@ type harmonyDNSConfigurator struct {
 	config              dns.OSConfig
 	revision            uint64
 	ready               bool
+	passthrough         bool
+	lastAcceptDNS       bool
 	closed              bool
 	customResolvers     []string
 	customSearchDomains []dnsname.FQDN
@@ -146,6 +148,7 @@ func (d *harmonyDNSConfigurator) invalidateOutput() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ready = false
+	d.passthrough = false
 	d.config = dns.OSConfig{}
 }
 
@@ -176,12 +179,16 @@ func (d *harmonyDNSConfigurator) SetDNS(config dns.OSConfig) error {
 	if d.closed {
 		return errors.New("DNS configurator closed")
 	}
-	if !d.config.Equal(config) || !d.ready {
+	ready := len(config.Nameservers) > 0 && len(config.Nameservers) <= 64 && len(config.MatchDomains) == 0
+	passthrough := !ready && len(config.Nameservers) == 0 && len(config.MatchDomains) == 0 &&
+		d.lastAcceptDNS && len(d.customResolvers) == 0
+	if !d.config.Equal(config) || d.ready != ready || d.passthrough != passthrough {
 		d.revision++
 	}
 	d.config = dns.OSConfig{Nameservers: slices.Clone(config.Nameservers),
 		SearchDomains: slices.Clone(config.SearchDomains), MatchDomains: slices.Clone(config.MatchDomains)}
-	d.ready = len(config.Nameservers) > 0 && len(config.Nameservers) <= 64 && len(config.MatchDomains) == 0
+	d.ready = ready
+	d.passthrough = passthrough
 	return nil
 }
 
@@ -206,7 +213,7 @@ func (d *harmonyDNSConfigurator) GetBaseConfig() (dns.OSConfig, error) {
 func (d *harmonyDNSConfigurator) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.closed, d.ready = true, false
+	d.closed, d.ready, d.passthrough, d.lastAcceptDNS = true, false, false, false
 	d.config = dns.OSConfig{}
 	d.base = nil
 	d.customResolvers = nil
@@ -227,6 +234,7 @@ func (d *harmonyDNSConfigurator) replaceBase(values []string) error {
 	}
 	d.base = base
 	d.ready = false
+	d.passthrough = false
 	d.config = dns.OSConfig{}
 	return nil
 }
@@ -245,7 +253,14 @@ func (d *harmonyDNSConfigurator) snapshot(session string) dnsSystemSnapshot {
 	defer d.mu.Unlock()
 	snapshot := dnsSystemSnapshot{SchemaVersion: 1, Session: session, Revision: d.revision,
 		State: "unavailable", DNSAddresses: []string{}, SearchDomains: []string{}}
-	if d.closed || !d.ready {
+	if d.closed {
+		return snapshot
+	}
+	if d.passthrough {
+		snapshot.State = "not_required"
+		return snapshot
+	}
+	if !d.ready {
 		return snapshot
 	}
 	snapshot.State = "ready"
@@ -315,6 +330,7 @@ func (d *harmonyDNSConfigurator) TransformDNSConfig(cfg dns.Config) (dns.Config,
 	if d.closed {
 		return dns.Config{}, errors.New("DNS configurator closed")
 	}
+	d.lastAcceptDNS = cfg.AcceptDNS
 	if len(d.customResolvers) == 0 {
 		return cfg, nil
 	}

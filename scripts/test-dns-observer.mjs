@@ -147,9 +147,29 @@ test('PhysicalDnsService.read returns empty resolvers on zero-DHCP or Quad100-on
   dnses = [{ address: '100.100.100.100' }, { address: 'fd7a:115c:a1e0::53' }];
   assert.deepEqual(normalize(await sandbox.PhysicalDnsService.read()), { networkId: 12, resolvers: [] });
 
-  // Deduplicates valid resolvers.
-  dnses = [{ address: '192.0.2.53' }, { address: '192.0.2.53' }, { address: '100.100.100.100' }];
-  assert.deepEqual(normalize(await sandbox.PhysicalDnsService.read()), { networkId: 12, resolvers: ['192.0.2.53'] });
+  // Deduplicates valid resolvers and filters loopback/unspecified/multicast/bare link-local/Quad100 variants.
+  dnses = [
+    { address: '0.0.0.0' },
+    { address: '::' },
+    { address: '127.0.0.1' },
+    { address: '::1' },
+    { address: '224.0.0.1' },
+    { address: 'ff02::1' },
+    { address: 'fd7a:115c:a1e0:0:0:0:0:53' },
+    { address: '::ffff:127.0.0.1' },
+    { address: '::ffff:100.100.100.100' },
+    { address: 'fe80::1' },
+    { address: 'not-an-ip' },
+    { address: '192.0.2.53' },
+    { address: '192.0.2.53' },
+    { address: '100.100.100.100' },
+    { address: '2001:db8::53' },
+    { address: 'fe80::1%wlan0' }
+  ];
+  assert.deepEqual(normalize(await sandbox.PhysicalDnsService.read()), {
+    networkId: 12,
+    resolvers: ['192.0.2.53', '2001:db8::53', 'fe80::1%wlan0']
+  });
 
   // Rejects netId === 0, network change mid-read, and > 64 resolvers.
   beforeId = 0; afterId = 0;
@@ -246,4 +266,90 @@ test('createProbeTun degrades gracefully to a running VPN tunnel when PhysicalDn
     searchDomainCount: 0
   });
   assert.equal(republished, 0);
+});
+
+test('createProbeTun degrades gracefully when PhysicalDnsService.read throws', async () => {
+  const extensionSource = readFileSync(new URL('../entry/src/main/ets/vpnextensionability/TailscaleVpnExtensionAbility.ets', import.meta.url), 'utf8');
+  const extract = name => {
+    const m = new RegExp('^  private (?:async )?' + name + '\\([\\s\\S]*?^  \\}', 'm').exec(extensionSource);
+    assert.ok(m, name);
+    return m[0];
+  };
+  const dnsStatuses = [], visibleStatuses = [], stageCalls = [], events = [];
+  const sandbox = {
+    BUNDLE_NAME: 'io.github.tailscaleohos', DOMAIN: 0, TAG: 'Test', VPN_EXISTS_ERROR_CODE: 2203002,
+    ControlServerConfig: { load: () => ({ confirmed: true, controlURL: 'https://controlplane.tailscale.com' }) },
+    ControlServerPresets: { ensure: () => ({ servers: [] }) },
+    AccountProfiles: { token: () => 'default:0' },
+    TailnetDnsPreferences: { enabled: () => true },
+    DnsSettingsStore: {
+      load: () => ({ enabled: false, primary: '', secondary: '', searchDomains: [] }),
+      upstreams: () => []
+    },
+    PhysicalDnsService: { read: async () => { throw new Error('Physical DNS network unavailable'); } },
+    DnsRuntimeService: {
+      stage: async (...args) => { stageCalls.push(args); },
+      read: async () => { throw new Error('waitForDnsSystemPlan must not be called after physical read failure'); },
+      sameConfiguration: () => true
+    },
+    hilog: { info() {}, error() {} },
+    nativeBridge: {
+      tunFdProbe: () => 'OK',
+      backendRestartWithTunAsync: async () => 'OK | state=Running | tun=true',
+      backendPeerProbeAsync: async () => 'OK'
+    }
+  };
+  const cls = stripTypeScriptTypes('class Ext {\n' +
+    ['createProbeTun', 'writeDnsSystemStatus'].map(extract).join('\n') +
+    '\n}\nglobalThis.Ext = Ext;');
+  vm.runInNewContext(cls, sandbox);
+
+  const ext = new sandbox.Ext();
+  Object.assign(ext, {
+    context: { filesDir: '/files' },
+    serverControlURL: 'https://controlplane.tailscale.com',
+    serverProfileToken: 'default:0',
+    serverStateRoot: '/files/tailscale',
+    vpnConnection: { protectProcessNet: async () => {}, destroy: async () => {} },
+    tunFd: -1,
+    destroying: false,
+    explicitStopRequested: false,
+    backendStopInFlight: false,
+    dnsRecoverWithoutTailnetDns: false,
+    dnsSystemApplied: false,
+    dnsObserver: { stop() {}, republish: () => {} },
+    networkMonitor: { start() {} },
+    startupIntentAllowed: () => true,
+    stopCancelledStartup: async () => false,
+    restoreBackendVpnConfig: async () => '100.64.0.2|',
+    createTunWithConflictReplacement: async () => 7,
+    requestUiBackendHandoff: async () => 'OK',
+    deviceModel: () => 'Phone',
+    harmonyOSHostinfoVersion: () => '6.0',
+    waitForVpnBackend: async (s) => s,
+    startStatusUpdates: () => {},
+    writePeerStatus: () => {},
+    writeVpnConfigSummary: () => {},
+    recordDiagnosticEvent: (...args) => events.push(args),
+    writeStatus: (s) => visibleStatuses.push(s),
+    writeAtomicTextFile: (path, text) => {
+      if (path.endsWith('/vpn-dns-system-status.json')) {
+        dnsStatuses.push(JSON.parse(text));
+      }
+    }
+  });
+
+  await ext.createProbeTun();
+  assert.equal(ext.tunFd, 7);
+  assert.deepEqual(JSON.parse(JSON.stringify(stageCalls)), [[false, [], [], []]]);
+  assert.equal(ext.dnsSystemPlan, undefined);
+  assert.ok(visibleStatuses.some((s) => s.includes('state=Running')));
+  assert.ok(events.some((e) => e[0] === 'vpn_dns_physical_read_failed'));
+  assert.deepEqual(dnsStatuses.at(-1), {
+    schemaVersion: 1,
+    state: 'unavailable',
+    systemDnsApplied: false,
+    dnsAddressCount: 0,
+    searchDomainCount: 0
+  });
 });

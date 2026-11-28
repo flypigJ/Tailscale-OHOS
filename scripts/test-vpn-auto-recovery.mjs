@@ -861,3 +861,131 @@ test('onConnect caches a lightweight RemoteObject and skips diagnostics while de
   e.onConnect({});
   assert.equal(f.events.length, 2);
 });
+
+
+test('DNS-on proceeds without OS DNS takeover when control plane reports not_required', async () => {
+  const f = extensionFixture();
+  f.dnsEnabled = true;
+  f.events = [];
+  const stageCalls = [];
+  const createdConfigs = [];
+  f.sandbox.DnsRuntimeService.stage = async (...args) => {
+    stageCalls.push(args);
+  };
+  f.sandbox.DnsRuntimeService.read = async () => ({
+    schemaVersion: 1,
+    session: 'a'.repeat(32),
+    revision: 1,
+    state: 'not_required',
+    dnsAddresses: [],
+    searchDomains: []
+  });
+  f.e.createTunWithConflictReplacement = async (cfg) => {
+    createdConfigs.push(JSON.parse(JSON.stringify(cfg)));
+    return 7;
+  };
+
+  await f.e.createProbeTun();
+  assert.equal(f.e.tunFd, 7);
+  assert.equal(f.e.dnsSystemPlan, undefined);
+  assert.deepEqual(JSON.parse(JSON.stringify(stageCalls.at(-1))), [false, [], [], []]);
+  assert.equal(createdConfigs.length, 1);
+  assert.deepEqual(createdConfigs[0].dnsAddresses, []);
+  assert.deepEqual(createdConfigs[0].searchDomains, []);
+  assert.ok(f.trace.includes('native-stop'));
+  assert.deepEqual(f.dnsStatus.at(-1), { state: 'disabled', applied: false });
+  assert.ok(f.events.some(e => e[0] === 'vpn_dns_not_required'));
+});
+
+test('pre-TUN waitForDnsSystemPlan timeout degrades for Tailnet DNS and fails for explicit custom DNS', async () => {
+  const f = extensionFixture();
+  f.dnsEnabled = true;
+  f.events = [];
+  const createdConfigs = [];
+  f.sandbox.DnsRuntimeService.read = async () => { throw new Error('DNS plan unavailable'); };
+  f.e.waitForDnsSystemPlan = async () => { throw new Error('DNS plan unavailable'); };
+  f.e.createTunWithConflictReplacement = async (cfg) => {
+    createdConfigs.push(JSON.parse(JSON.stringify(cfg)));
+    return 7;
+  };
+
+  await f.e.createProbeTun();
+  assert.equal(f.e.tunFd, 7);
+  assert.equal(f.e.dnsSystemPlan, undefined);
+  assert.deepEqual(createdConfigs[0].dnsAddresses, []);
+  assert.deepEqual(f.dnsStatus.at(-1), { state: 'unavailable', applied: false });
+  assert.ok(f.events.some(e => e[0] === 'vpn_dns_plan_degraded'));
+
+  const custom = extensionFixture();
+  custom.customDnsEnabled = true;
+  custom.events = [];
+  custom.e.waitForDnsSystemPlan = async () => { throw new Error('DNS plan unavailable'); };
+  await custom.e.createProbeTun();
+  assert.equal(custom.e.tunFd, -1);
+  assert.equal(custom.statuses.at(-1), 'FAILED | VPN DNS | startup unavailable');
+  assert.deepEqual(custom.dnsStatus.at(-1), { state: 'unavailable', applied: false });
+  assert.ok(custom.events.some(e => e[0] === 'vpn_dns_startup_failed' && e[1] === 'dns_plan'));
+});
+
+test('IPv4-only VPN filters IPv6 Quad100 from VpnConfig while dual-stack retains both', async () => {
+  for (const hasIPv6 of [false, true]) {
+    const f = extensionFixture();
+    f.dnsEnabled = true;
+    f.events = [];
+    const createdConfigs = [];
+    f.sandbox.DnsRuntimeService.read = async () => {
+      const count = ++f.dnsReads;
+      return {
+        schemaVersion: 1,
+        session: (count === 1 ? 'a' : 'b').repeat(32),
+        revision: 1,
+        state: 'ready',
+        dnsAddresses: ['100.100.100.100', 'fd7a:115c:a1e0::53'],
+        searchDomains: ['private.test']
+      };
+    };
+    f.sandbox.nativeBridge.backendVpnConfigAsync = async () =>
+      hasIPv6 ? '100.64.0.1|fd7a:115c:a1e0::1' : '100.64.0.1|';
+    f.e.createTunWithConflictReplacement = async (cfg) => {
+      createdConfigs.push(JSON.parse(JSON.stringify(cfg)));
+      return 7;
+    };
+
+    await f.e.createProbeTun();
+    assert.equal(createdConfigs.length, 1);
+    assert.deepEqual(
+      createdConfigs[0].dnsAddresses,
+      hasIPv6 ? ['100.100.100.100', 'fd7a:115c:a1e0::53'] : ['100.100.100.100']
+    );
+    assert.equal(f.dnsStatus.at(-1).applied, true);
+  }
+});
+
+test('writeStatus masks tun=false Running during DNS bootstrap and exposes real tun=true Running', () => {
+  const f = extensionFixture();
+  const writeStatusMethod = method(extensionSource, 'writeStatus');
+  const writeHeartbeatMethod = method(extensionSource, 'writeCurrentStatusHeartbeat');
+  const files = new Map();
+  const box = {
+    VPN_PROBE_STATUS_FILE_NAME: 'vpn-probe-status.txt',
+    Date: { now: () => 12345 }
+  };
+  vm.runInNewContext(
+    clean('class Extension {\n' + writeStatusMethod + '\n' + writeHeartbeatMethod + '\n}') +
+      '\nglobalThis.Extension = Extension;',
+    box
+  );
+  const e = new box.Extension();
+  e.context = { filesDir: '/files' };
+  e.dnsInternalRebuild = false;
+  e.dnsBootstrapInFlight = true;
+  e.backendSnapshotMs = 0;
+  e.writeAtomicTextFile = (p, text) => files.set(p, text);
+
+  e.writeStatus('OK | state=Running | tun=false');
+  assert.equal(e.currentVisibleStatus, 'VPN DNS starting');
+
+  e.dnsBootstrapInFlight = false;
+  e.writeStatus('OK | state=Running | tun=true');
+  assert.equal(e.currentVisibleStatus, 'OK | state=Running | tun=true');
+});
