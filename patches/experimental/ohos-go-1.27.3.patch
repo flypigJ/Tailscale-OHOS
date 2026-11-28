@@ -2393,7 +2393,7 @@ index 0e06369b..6f1c3438 100644
  	}
  	if u.Username == "" {
 diff --git a/src/runtime/asm_arm64.s b/src/runtime/asm_arm64.s
-index d8b91b27..ca994abd 100644
+index d8b91b27..4f01d7fe 100644
 --- a/src/runtime/asm_arm64.s
 +++ b/src/runtime/asm_arm64.s
 @@ -101,9 +101,9 @@ TEXT runtime·rt0_go(SB),NOSPLIT|TOPFRAME,$0
@@ -2420,6 +2420,81 @@ index d8b91b27..ca994abd 100644
  	MOVD	$runtime·tls_g(SB), R2 	// arg 2: &tls_g
  #else
  	MOVD	$0, R2		        // arg 2: not used when using platform's TLS
+@@ -304,13 +304,13 @@ nosecret:
+ 	MOVD	g, R3
+ 	MOVD	g_m(g), R8
+ 	MOVD	m_g0(R8), g
+-	BL	runtime·save_g(SB)
+ 	CMP	g, R3
+ 	BNE	2(PC)
+ 	B	runtime·badmcall(SB)
+ 
+ 	MOVD	(g_sched+gobuf_sp)(g), R0
+ 	MOVD	R0, RSP	// sp = m->g0->sched.sp
++	BL	runtime·save_g(SB)
+ 	MOVD	$0, R29				// clear frame pointer, as caller may execute on another M
+ 	MOVD	R3, R0				// arg = g
+ 	MOVD	$0, -16(RSP)			// dummy LR
+@@ -370,9 +370,9 @@ switch:
+ 
+ 	// switch to g0
+ 	MOVD	R5, g
+-	BL	runtime·save_g(SB)
+ 	MOVD	(g_sched+gobuf_sp)(g), R3
+ 	MOVD	R3, RSP
++	BL	runtime·save_g(SB)
+ 
+ 	// call target function
+ 	MOVD	0(R26), R3	// code pointer
+@@ -405,7 +405,6 @@ TEXT runtime·switchToCrashStack0<ABIInternal>(SB), NOSPLIT, $0-8
+ 
+ 	// set g to gcrash
+ 	MOVD	$runtime·gcrash(SB), g // g = &gcrash
+-	BL	runtime·save_g(SB)         // clobbers R0
+ 	MOVD	R1, g_m(g)             // g.m = curm
+ 	MOVD	g, m_g0(R1)            // curm.g0 = g
+ 
+@@ -413,6 +412,7 @@ TEXT runtime·switchToCrashStack0<ABIInternal>(SB), NOSPLIT, $0-8
+ 	MOVD	(g_stack+stack_hi)(g), R1
+ 	SUB	$(4*8), R1
+ 	MOVD	R1, RSP
++	BL	runtime·save_g(SB)         // clobbers R0
+ 
+ 	// call target function
+ 	MOVD	0(R26), R0
+@@ -479,9 +479,9 @@ nosecret:
+ 
+ 	// Call newstack on m->g0's stack.
+ 	MOVD	m_g0(R8), g
+-	BL	runtime·save_g(SB)
+ 	MOVD	(g_sched+gobuf_sp)(g), R0
+ 	MOVD	R0, RSP
++	BL	runtime·save_g(SB)
+ 	MOVD	$0, R29		// clear frame pointer, as caller may execute on another M
+ 	MOVD.W	$0, -16(RSP)	// create a call frame on g0 (saved LR; keep 16-aligned)
+ 	BL	runtime·newstack(SB)
+@@ -801,9 +801,9 @@ nosecret:
+ 	MOVD	R0, R9	// gosave_systemstack_switch<> and save_g might clobber R0
+ 	BL	gosave_systemstack_switch<>(SB)
+ 	MOVD	R3, g
+-	BL	runtime·save_g(SB)
+ 	MOVD	(g_sched+gobuf_sp)(g), R0
+ 	MOVD	R0, RSP
++	BL	runtime·save_g(SB)
+ 	MOVD	(g_sched+gobuf_bp)(g), R29
+ 	MOVD	R9, R0
+ 
+@@ -962,9 +962,9 @@ havem:
+ 	// so we do not have to restore it.)
+ 	MOVD	g_m(g), R8
+ 	MOVD	m_g0(R8), g
+-	BL	runtime·save_g(SB)
+ 	MOVD	(g_sched+gobuf_sp)(g), R0
+ 	MOVD	R0, RSP
++	BL	runtime·save_g(SB)
+ 	MOVD	savedsp-16(SP), R4
+ 	MOVD	R4, (g_sched+gobuf_sp)(g)
+ 
 diff --git a/src/runtime/cgo/callbacks_musl_linux.go b/src/runtime/cgo/callbacks_musl_linux.go
 new file mode 100644
 index 00000000..6df1d6f4
@@ -2947,7 +3022,7 @@ index c1c63e3c..3d1cad95 100644
  // This is used by the cmd/dist test runtime:cpu124.
  // The cmd/dist test passes both -test.short and -quick;
 diff --git a/src/runtime/tls_arm64.h b/src/runtime/tls_arm64.h
-index 3aa8c63d..90226f68 100644
+index 3aa8c63d..57a9dee7 100644
 --- a/src/runtime/tls_arm64.h
 +++ b/src/runtime/tls_arm64.h
 @@ -2,6 +2,10 @@
@@ -2994,7 +3069,7 @@ index 3aa8c63d..90226f68 100644
  #endif
  
  #ifdef GOOS_windows
-@@ -41,11 +45,42 @@
+@@ -41,11 +45,41 @@
  #endif
  #ifdef TLS_windows
  #define TLSG_IS_VARIABLE
@@ -3014,16 +3089,15 @@ index 3aa8c63d..90226f68 100644
 +// General dynamic TLS model: the assembler lowers second MOVD (that gets the tls
 +// variable's offset from thread pointer) to a 4-instruction sequence ADRP;LDR;ADD;BLR
 +// (the external linker can sometimes relax it / nop-out some of them).
-+// The result is returned in R0, and this macro is assumed to be used by functions
-+// without stack frame, so we clobber R25 (to temporarily keep the return address)
-+// and R27 (address of the __tlsdesc-stub).
-+// Move SP to make sure __tlsdesc-stub does not overwrite FP saved at SP-8.
++// The result is returned in R0, clobbering only R0 and R27 (address of the __tlsdesc-stub).
++// Reserve 32 bytes below RSP so caller's FP saved at RSP-8 is untouched, and save LR at
++// 8(RSP) instead of clobbering AAPCS64 callee-saved R25.
 +#define LOAD_TLS_G_R0 \
-+    MOVD LR, R25 \
-+    SUB $16, RSP \
++    SUB $32, RSP \
++    MOVD LR, 8(RSP) \
 +    MOVD runtime·tls_g(SB), R0 \
-+    ADD $16, RSP \
-+    MOVD R25, LR
++    MOVD 8(RSP), LR \
++    ADD $32, RSP
 +#else
 +// Get TLS variable's offset (using initial exec or local exec TLS model) from
 +// the thread pointer, which can be obtained with LOAD_TP_R27 macro.

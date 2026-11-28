@@ -7,7 +7,7 @@
   "bootstrapUrl": "https://go.dev/dl/go1.27.3.windows-amd64.zip",
   "bootstrapArchiveSha256": "F26081F438319757F8A1B46D7D0B2C5EC7583D4038E485E0AA725CFDE7885FFF",
   "patch": "patches/experimental/ohos-go-1.27.3.patch",
-  "patchSha256": "F41B824AA95C2891968EEF7277FB7F29F16E28BF18609A79267E0E2E93FC14A4",
+  "patchSha256": "63AFFC1646C74B16E071C1D0329F2B7FFA3FBA764463746272CDF28B3186AFBF",
   "tlsGdEncoding": 111,
   "changedFiles": [
     {
@@ -356,7 +356,7 @@
     },
     {
       "path": "src/runtime/asm_arm64.s",
-      "sha256": "2F3082D351BDDE3BC3F5CA671B3AFA097B5F253BAC05FEA258E976B9D6571FFC"
+      "sha256": "C6F411E82D3A9E033E9B1815B40D5B5CD3AB31934324A85396C6F232D5E7F65F"
     },
     {
       "path": "src/runtime/cgo/callbacks_musl_linux.go",
@@ -424,7 +424,7 @@
     },
     {
       "path": "src/runtime/tls_arm64.h",
-      "sha256": "BDBC940088F69AB8C98B0DBC313FD8C5DD5F76FE15FFA00969FC8D3261E6998A"
+      "sha256": "0EB52F49E02F4DA970563974FF6F7213803E51319CF730C7DF8F15DAFE1E4F81"
     },
     {
       "path": "src/runtime/tls_arm64.s",

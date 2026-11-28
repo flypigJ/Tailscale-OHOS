@@ -35,7 +35,7 @@
   "inputs": [
     {
       "path": "patches/experimental/k1-toolchain-manifest.json",
-      "sha256": "AA9B46490A3D5A7AC4200B32B6D8545164EC8C84C2DFEA3BFCBEF56146BFA320"
+      "sha256": "CC1731B3454EDD9D5354B80D0285F0AE630C2D405A724207104563892097D43D"
     },
     {
       "path": "patches/experimental/k2-engine-manifest.json",
@@ -51,7 +51,7 @@
     },
     {
       "path": "patches/experimental/ohos-go-1.27.3.patch",
-      "sha256": "F41B824AA95C2891968EEF7277FB7F29F16E28BF18609A79267E0E2E93FC14A4"
+      "sha256": "63AFFC1646C74B16E071C1D0329F2B7FFA3FBA764463746272CDF28B3186AFBF"
     },
     {
       "path": "patches/experimental/tailscale-v1.104.5-ohos.patch",
