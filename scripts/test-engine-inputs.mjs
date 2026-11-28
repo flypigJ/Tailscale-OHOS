@@ -23,7 +23,7 @@ test('repository engine inputs pass gate and ARM64 TLS_GD macro preserves R25', 
   const verified = verifyEngineInputs();
   assert.equal(verified.engineVersion, '1.104.5');
   assert.equal(verified.goVersion, 'go1.27.3');
-  const tlsHeader = readFileSync(path.resolve('third_party/ohos-go-1.27.3/src/runtime/tls_arm64.h'), 'utf8');
+  const tlsHeader = readFileSync(path.join(verified.goRoot, 'src/runtime/tls_arm64.h'), 'utf8');
   const gdBlock = tlsHeader.match(/#define LOAD_TLS_G_R0\s*\\[\s\S]*?(?=\r?\n#else)/);
   assert.ok(gdBlock, 'Expected #define LOAD_TLS_G_R0 macro in tls_arm64.h');
   assert.match(gdBlock[0], /SUB \$32, RSP[\s\S]*MOVD LR, 8\(RSP\)[\s\S]*MOVD 8\(RSP\), LR[\s\S]*ADD \$32, RSP/);
