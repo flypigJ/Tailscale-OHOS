@@ -1478,9 +1478,14 @@ export class VpnSessionController {
     if (this.vpnAutoRecoveryCommandId === commandId && commandId > 0 &&
       !this.vpnBackendWasRunningBeforeConnect && this.host.hasAuthenticatedSession() &&
       this.host.isControlServerConfirmed()) {
-      if (this.cachedVpnConnectConfig.length > 0 &&
-        !this.cachedVpnConnectConfig.startsWith('FAILED')) {
-        this.stageVpnConnectConfig(this.cachedVpnConnectConfig);
+      const useMemoryConfig: boolean = this.cachedVpnConnectConfig.length > 0 &&
+        !this.cachedVpnConnectConfig.startsWith('FAILED');
+      const config: string = useMemoryConfig ? this.cachedVpnConnectConfig : this.readPersistedConnectConfig();
+      if (config.length > 0) {
+        const staged: boolean = this.stageVpnConnectConfig(config);
+        if (staged && !useMemoryConfig) {
+          this.host.recordDiagnosticEvent('vpn_config_cached_cold_start', 'preflight');
+        }
       }
       this.host.recordDiagnosticEvent('fast_reconnect_used', 'auto_recovery');
       this.requestVpnExtensionStart(commandId);

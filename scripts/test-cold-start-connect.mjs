@@ -310,6 +310,50 @@ test('preflight ignores a native config result after the UI lifecycle changes', 
   assert.equal(f.calls.startVpnExtension, 0);
 });
 
+test('cold automatic recovery stages the disk config for the restored identity before starting the extension', async () => {
+  const config = '100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24';
+  for (const identityMatches of [true, false]) {
+    const f = createControllerFixture({ backendStatus: 'STOPPED | backend not started' });
+    let now = f.scope.Date.now();
+    f.scope.Date.now = () => now;
+    f.ctrl.persistLastConnectConfig(config);
+    f.ctrl.vpnAutoRecovery.request(now - 1000);
+    f.ctrl.vpnAutoRecovery.connected(now - 500, now);
+    assert.equal(f.ctrl.vpnAutoRecovery.save('/files'), true);
+    f.ctrl.vpnAutoRecovery.cancel();
+    f.ctrl.resetOnAppear('/files');
+    assert.equal(f.ctrl.vpnAutoRecovery.armed(), true);
+    assert.equal(f.ctrl.cachedVpnConnectConfig, '');
+    if (!identityMatches) f.state.profileId = 'profile-2';
+
+    f.ctrl.systemVpnAbsentFn = async () => true;
+    f.ctrl.refreshVpnProbeStatus = () => false;
+    let runPreflight;
+    f.ctrl.host.scheduleLifecycleTask = callback => { runPreflight = callback; return 1; };
+    let handoffAtLaunch;
+    const startVpn = f.ctrl.vpnCommandGateway.startVpnExtension.bind(f.ctrl.vpnCommandGateway);
+    f.ctrl.vpnCommandGateway.startVpnExtension = async want => {
+      handoffAtLaunch = f.mem.files.get('/files/vpn-connect-config.json');
+      await startVpn(want);
+    };
+
+    await f.ctrl.maybeAutoReconnectVpn(f.state.lifecycleGeneration);
+    now += 15001;
+    await f.ctrl.maybeAutoReconnectVpn(f.state.lifecycleGeneration);
+    await flush();
+    assert.equal(typeof runPreflight, 'function');
+    await runPreflight();
+    await flush();
+
+    assert.equal(f.calls.startBackend.length, 0);
+    assert.equal(f.calls.startVpnExtension, 1);
+    assert.equal(handoffAtLaunch === undefined ? '' : JSON.parse(handoffAtLaunch).config,
+      identityMatches ? config : '');
+    assert.equal(f.calls.events.some(event => event[0] === 'vpn_config_cached_cold_start'), identityMatches);
+    f.ctrl.teardownOnDisappear();
+  }
+});
+
 test('startBackend(true, false) defers UI tsnet startup when auto-recovery is armed while startBackend(false) starts normally', () => {
   const f = createControllerFixture();
   f.ctrl.vpnAutoRecovery.request(1000);
