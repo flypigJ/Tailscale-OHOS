@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sys/unix"
 	"tailscale.com/hostinfo"
+	"tailscale.com/tsnet"
 	"tailscale.com/types/key"
 )
 
@@ -53,7 +54,7 @@ func TestRejectedStateUpgradeClosesTunAndPreservesState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fd := int(device.file.Fd())
+	fd := int(device.File().Fd())
 	controller := &backendController{}
 	result := controller.startWithDevice(base, "test", "https://controlplane.tailscale.com", device)
 	if result != "FAILED | backend start | private state upgrade" || controller.server != nil || controller.engineLease != nil {
@@ -86,7 +87,7 @@ func TestRejectedStartClosesUnclaimedTun(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer device.Close()
-			fd := int(device.file.Fd())
+			fd := int(device.File().Fd())
 			controller := &backendController{}
 			control := "not-a-url"
 			if scenario == "already-starting" {
@@ -240,5 +241,91 @@ func TestRestartWithTunClearsWarmCachesAndRefreshesHostinfo(t *testing.T) {
 	}
 	if controller.peerHostinfo != nil || controller.peerHostinfoGen != 0 {
 		t.Fatal("restartWithTun did not clear peerHostinfo cache")
+	}
+}
+
+func TestRestartWithTunAttachesInPlaceToPendingServerAndRotatesDnsSession(t *testing.T) {
+	base := t.TempDir()
+	const controlURL = "https://controlplane.tailscale.com"
+	profile := controlServerStateDir(base, controlURL)
+	pendingTun := newPendingHarmonyTunDevice(1280)
+	defer pendingTun.Close()
+
+	server := &tsnet.Server{ControlURL: controlURL}
+	dnsAdapter := &harmonyDNSConfigurator{}
+	initialSession := "initial-session-token"
+	controller := &backendController{
+		server:     server,
+		stateDir:   profile,
+		starting:   true,
+		phase:      "ready",
+		tunDevice:  pendingTun,
+		dnsRuntime: dnsAdapter,
+		dnsObservation: dnsConfigObservation{
+			session: initialSession,
+		},
+	}
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	res := controller.restartWithTun(base, "HUAWEI Pura 80 Pro", "6.0.0", controlURL, fds[0])
+	if res != "OK | VPN backend starting | persistent private state" {
+		t.Fatalf("restartWithTun in-place result = %q", res)
+	}
+	if controller.server != server {
+		t.Fatal("restartWithTun replaced existing tsnet.Server instead of attaching in place")
+	}
+	if controller.dnsRuntime != dnsAdapter {
+		t.Fatal("restartWithTun cleared dnsRuntime on in-place attach")
+	}
+	if !pendingTun.isAttached() || !controller.externalTun {
+		t.Fatal("restartWithTun did not mark pending TUN as attached")
+	}
+	if controller.dnsObservation.session == "" || controller.dnsObservation.session == initialSession {
+		t.Fatalf("restartWithTun did not rotate DNS observation session: got %q", controller.dnsObservation.session)
+	}
+}
+
+func TestRestartWithTunFallsBackWithLiveDescriptorWhenPendingTunClosed(t *testing.T) {
+	base := t.TempDir()
+	const controlURL = "https://controlplane.tailscale.com"
+	profile := controlServerStateDir(base, controlURL)
+	pendingTun := newPendingHarmonyTunDevice(1280)
+	if err := pendingTun.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	controller := &backendController{
+		server:    &tsnet.Server{ControlURL: controlURL},
+		stateDir:  profile,
+		tunDevice: pendingTun,
+	}
+	defer controller.stop()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	res := controller.restartWithTun(base, "HUAWEI Pura 80 Pro", "6.0.0", controlURL, fds[0])
+	if res != "OK | VPN backend starting | persistent private state" {
+		t.Fatalf("restartWithTun fallback result = %q", res)
+	}
+	if controller.tunDevice == nil || controller.tunDevice == pendingTun {
+		t.Fatal("restartWithTun did not allocate a fresh fallback TUN device")
+	}
+	fallbackFile := controller.tunDevice.File()
+	if fallbackFile == nil {
+		t.Fatal("fallback TUN device has nil file")
+	}
+	if _, fdErr := unix.FcntlInt(fallbackFile.Fd(), unix.F_GETFD, 0); fdErr != nil {
+		t.Fatalf("fallback TUN descriptor was already closed: %v", fdErr)
 	}
 }

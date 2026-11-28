@@ -2,7 +2,11 @@ import nativeBridge from 'libtailscale_ohos.so';
 import { Want } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { VpnConnectConfigHandoff as CommonVpnConnectConfigHandoff } from '@tailscale/common';
+import {
+  PersistedVpnConnectConfig,
+  VPN_LAST_CONNECT_CONFIG_FILE_NAME,
+  VpnConnectConfigHandoff as CommonVpnConnectConfigHandoff
+} from '@tailscale/common';
 
 export enum VpnCommandState {
   STOPPED = 'stopped',
@@ -164,6 +168,82 @@ export class VpnCommandGateway {
       return JSON.parse(fileIo.readTextSync(path)) as VpnConnectConfigHandoff;
     } catch (_error) {
       return undefined;
+    }
+  }
+
+  saveLastConnectConfig(filesDir: string, controlURL: string, profileId: string, config: string): boolean {
+    if (filesDir.length === 0 || controlURL.length === 0 || profileId.length === 0 ||
+      config.length === 0 || config.length > 8192 || config.startsWith('FAILED')) {
+      return false;
+    }
+    const path: string = `${filesDir}/${VPN_LAST_CONNECT_CONFIG_FILE_NAME}`;
+    const temporaryPath: string = `${path}.tmp`;
+    const payload: PersistedVpnConnectConfig = {
+      schemaVersion: 1,
+      controlURL: controlURL,
+      profileId: profileId,
+      config: config,
+      updatedAtMs: Date.now()
+    };
+    try {
+      if (!this.writeTextFile(temporaryPath, JSON.stringify(payload))) {
+        return false;
+      }
+      fileIo.renameSync(temporaryPath, path);
+      return true;
+    } catch (_error) {
+      try {
+        if (fileIo.accessSync(temporaryPath)) {
+          fileIo.unlinkSync(temporaryPath);
+        }
+      } catch (_cleanupError) {
+      }
+      return false;
+    }
+  }
+
+  readLastConnectConfig(filesDir: string, controlURL: string, profileId: string): string {
+    if (filesDir.length === 0 || controlURL.length === 0 || profileId.length === 0) {
+      return '';
+    }
+    try {
+      const path: string = `${filesDir}/${VPN_LAST_CONNECT_CONFIG_FILE_NAME}`;
+      if (!fileIo.accessSync(path)) {
+        return '';
+      }
+      const text: string = fileIo.readTextSync(path);
+      if (text.length === 0 || text.length > 16384) {
+        return '';
+      }
+      const parsed: PersistedVpnConnectConfig = JSON.parse(text) as PersistedVpnConnectConfig;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        parsed.schemaVersion !== 1 || parsed.controlURL !== controlURL ||
+        parsed.profileId !== profileId || typeof parsed.config !== 'string' ||
+        parsed.config.length === 0 || parsed.config.length > 8192 ||
+        parsed.config.startsWith('FAILED')) {
+        return '';
+      }
+      return parsed.config;
+    } catch (_error) {
+      return '';
+    }
+  }
+
+  clearLastConnectConfig(filesDir: string): void {
+    if (filesDir.length === 0) {
+      return;
+    }
+    try {
+      const path: string = `${filesDir}/${VPN_LAST_CONNECT_CONFIG_FILE_NAME}`;
+      if (!fileIo.accessSync(path)) {
+        return;
+      }
+      try {
+        fileIo.unlinkSync(path);
+      } catch (_unlinkError) {
+        this.writeTextFile(path, '');
+      }
+    } catch (_error) {
     }
   }
 

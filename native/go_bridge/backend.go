@@ -30,6 +30,7 @@ import (
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/logtail"
 	"tailscale.com/net/netns"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
@@ -37,6 +38,10 @@ import (
 	"tailscale.com/util/dnsname"
 	"tailscaleohos.local/go_bridge/vpnroute"
 )
+
+func init() {
+	logtail.Disable()
+}
 
 // Lock hierarchy: lifecycleMu -> (taildriveWarmMu | peerHostinfoMu | mu).
 // Never acquire lifecycleMu while holding mu, taildriveWarmMu, or peerHostinfoMu.
@@ -440,6 +445,7 @@ func (b *backendController) stop() string {
 	b.server = nil
 	b.dnsObservation = dnsConfigObservation{}
 	b.dnsRuntime = nil
+	b.dnsInput.staged = false
 	b.dnsInput.enabled = false
 	b.dnsInput.resolvers = nil
 	b.dnsInput.tailnetEnabled = false
@@ -560,6 +566,7 @@ func (b *backendController) startWithDeviceLocked(
 	// application process cannot use tailscaled's Linux socket marks/network
 	// namespace bypass. Use the ordinary system dialer for control traffic.
 	netns.SetEnabled(false)
+	logtail.Disable()
 	trimmedModel := updateActiveHarmonyHostinfo(osVersion, deviceModel)
 
 	b.mu.Lock()
@@ -611,7 +618,10 @@ func (b *backendController) startWithDeviceLocked(
 	// Assigning a nil *harmonyTunDevice directly to the tun.Device interface
 	// creates a non-nil interface containing a nil pointer. wireguard-go then
 	// starts its reader and calls Read on that nil receiver. Leave the interface
-	// itself nil until a real HarmonyOS VPN descriptor has been adapted.
+	// itself nil until a real HarmonyOS VPN descriptor or pending TUN has been created.
+	if device == nil && b.dnsInput.staged {
+		device = newPendingHarmonyTunDevice(1280)
+	}
 	if device != nil {
 		server.Tun = device
 	}
@@ -619,7 +629,7 @@ func (b *backendController) startWithDeviceLocked(
 	b.starting = true
 	b.startErr = ""
 	b.phase = "netns-disabled"
-	b.externalTun = device != nil
+	b.externalTun = device != nil && device.isAttached()
 	b.tunDevice = device
 	b.stateDir = profileStateDir
 	b.cancelStart = cancelStart
@@ -632,7 +642,7 @@ func (b *backendController) startWithDeviceLocked(
 	b.peerHostinfoMu.Unlock()
 
 	go b.startAsync(server, profileStateDir, generation, startContext)
-	if device != nil {
+	if device != nil && device.isAttached() {
 		return "OK | VPN backend starting | persistent private state"
 	}
 	return "OK | backend starting | persistent private state"
@@ -641,7 +651,7 @@ func (b *backendController) startWithDeviceLocked(
 func (b *backendController) restartWithTun(
 	stateDir, deviceModel, osVersion, controlURL string, fd int,
 ) string {
-	device, err := newHarmonyTunDevice(fd, 1280)
+	tunFile, err := openHarmonyTunFile(fd)
 	if err != nil {
 		return "FAILED | VPN backend | TUN descriptor adaptation"
 	}
@@ -650,6 +660,35 @@ func (b *backendController) restartWithTun(
 	defer b.lifecycleMu.Unlock()
 	b.cancelTaildriveTransfer("vpn_restart")
 	b.clearWarmAndPeerCaches()
+
+	normalizedControlURL, urlErr := normalizeControlURL(controlURL)
+	if urlErr == nil {
+		profileStateDir := controlServerStateDir(stateDir, normalizedControlURL)
+		b.mu.Lock()
+		if b.server != nil && b.startErr == "" && b.stateDir == profileStateDir &&
+			b.server.ControlURL == normalizedControlURL && b.tunDevice != nil && !b.tunDevice.isAttached() {
+			if attachErr := b.tunDevice.attachFile(tunFile); attachErr == nil {
+				b.osVersion = strings.TrimSpace(osVersion)
+				updateActiveHarmonyHostinfo(b.osVersion, deviceModel)
+				b.externalTun = true
+				b.resetDNSLocked()
+				starting := b.starting
+				gen := b.generation
+				b.mu.Unlock()
+				b.peerHostinfoMu.Lock()
+				b.peerHostinfoGen = gen
+				b.peerHostinfo = nil
+				b.peerHostinfoMu.Unlock()
+				if starting {
+					return "OK | VPN backend starting | persistent private state"
+				}
+				return b.status()
+			}
+		}
+		b.mu.Unlock()
+	}
+
+	device := newHarmonyTunDeviceFromFile(tunFile, 1280)
 	b.mu.Lock()
 	b.osVersion = strings.TrimSpace(osVersion)
 	oldServer := b.server
@@ -3057,7 +3096,9 @@ func (b *backendController) formatRunningStatus(
 	var tunRead, tunWritten, txBytes, rxBytes, trafficSession uint64
 	var tunReadErrors, tunWriteErrors uint64
 	var dnsQueries, dnsResponses, dnsAnswers uint64
+	tunActive := status.TUN || externalTun
 	if tunDevice != nil {
+		tunActive = tunDevice.isAttached()
 		tunRead, tunWritten = tunDevice.packetCounts()
 		txBytes, rxBytes, trafficSession = tunDevice.trafficCounts()
 		tunReadErrors, tunWriteErrors = tunDevice.errorCounts()
@@ -3068,7 +3109,7 @@ func (b *backendController) formatRunningStatus(
 		status.BackendState,
 		status.AuthURL != "",
 		len(status.TailscaleIPs),
-		status.TUN || externalTun,
+		tunActive,
 		exitNodeSelected,
 		subnetRoutesEnabled,
 		exitNodeLANEnabled,

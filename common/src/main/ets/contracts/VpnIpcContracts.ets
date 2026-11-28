@@ -6,6 +6,7 @@ export const VPN_STOP_REQUEST_FILE_NAME: string = 'vpn-stop-request.json';
 export const VPN_STOP_RESPONSE_FILE_NAME: string = 'vpn-stop-response.json';
 export const VPN_CONFIG_SUMMARY_FILE_NAME: string = 'vpn-config-summary.txt';
 export const VPN_CONNECT_CONFIG_FILE_NAME: string = 'vpn-connect-config.json';
+export const VPN_LAST_CONNECT_CONFIG_FILE_NAME: string = 'vpn-last-connect-config-v1.json';
 export const VPN_REPLACE_APPROVAL_FILE_NAME: string = 'vpn-replace-approved';
 export const VPN_BACKEND_HANDOFF_REQUEST_FILE_NAME: string = 'vpn-backend-handoff-request.json';
 export const VPN_BACKEND_HANDOFF_RESPONSE_FILE_NAME: string = 'vpn-backend-handoff-response.json';
@@ -68,6 +69,14 @@ export interface VpnStopResponse {
 export interface VpnConnectConfigHandoff {
   createdAtMs: number;
   config: string;
+}
+
+export interface PersistedVpnConnectConfig {
+  schemaVersion: number;
+  controlURL: string;
+  profileId: string;
+  config: string;
+  updatedAtMs: number;
 }
 
 export interface VpnBackendHandoffRequest {

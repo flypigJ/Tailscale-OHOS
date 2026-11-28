@@ -297,6 +297,9 @@ export class VpnSessionController {
   loginPollTimer: number = -1;
   refreshInFlight: boolean = false;
   backendRestartPromise: Promise<void> | undefined = undefined;
+  uiBackendPreemptPromise: Promise<string> | undefined = undefined;
+  persistedConnectConfigSeededKey: string = '';
+  persistedConnectConfigSeeding: boolean = false;
   vpnAutoRecoveryInFlight: boolean = false;
   vpnAutoRecoveryCommandId: number = 0;
   vpnAutoRecoveryStartedAtMs: number = 0;
@@ -490,6 +493,7 @@ export class VpnSessionController {
       this.host.setAccountProfiles(profiles.profiles);
       this.host.setAccountProfileStatus('');
       this.host.clearControlServerShellState();
+      this.clearPersistedConnectConfig(filesDir);
       this.host.reloadTaildropStorageForActiveIdentity();
       this.host.setControlServerStatus('saved');
       this.host.setControlServerEditorVisible(false);
@@ -517,6 +521,7 @@ export class VpnSessionController {
     this.cachedVpnConnectConfigAtMs = 0;
     this.setBackendRestartDeferred(false);
     this.clearVpnBackendHandoffFiles(filesDir);
+    this.clearPersistedConnectConfig(filesDir);
     this.vpnCommandGateway.writeCommandFile(filesDir, VPN_CONNECT_CONFIG_FILE_NAME, '');
     this.vpnCommandGateway.writeCommandFile(filesDir, VPN_PROBE_STATUS_FILE_NAME, 'HarmonyOS VPN Extension stopped');
     const staleFiles: string[] = [
@@ -579,6 +584,7 @@ export class VpnSessionController {
       this.host.setAccountProfileId(selected.activeId);
       this.host.setAccountProfiles(selected.profiles);
       this.host.clearControlServerShellState();
+      this.clearPersistedConnectConfig(filesDir);
       this.host.reloadTaildropStorageForActiveIdentity();
       this.startBackend(true, true);
       this.host.setAccountProfileStatus(this.host.getBackendStatus().startsWith('FAILED') ? 'failed' : '');
@@ -618,6 +624,14 @@ export class VpnSessionController {
       this.host.setBackendReady(true);
       this.host.setBackendInitializationVisible(false);
       this.host.setDevicesLoading(false);
+      return;
+    }
+    if (showInitialization && !serverSwitchOwner && this.host.hasAuthenticatedSession() &&
+      this.vpnAutoRecovery.wanted() && this.vpnAutoRecovery.armed()) {
+      this.host.setBackendReady(true);
+      this.host.setBackendInitializationVisible(false);
+      this.host.setDevicesLoading(false);
+      this.host.recordDiagnosticEvent('backend_start_deferred', 'auto_reconnect');
       return;
     }
     this.peerSnapshotSignature = '';
@@ -692,6 +706,31 @@ export class VpnSessionController {
         }
         this.applyAccountSummary(snapshot.account);
         this.completeSecureLoginAfterAuthentication();
+        const controlUrl: string = this.host.getControlServerURL();
+        const profileId: string = this.host.getAccountProfileId();
+        const seedKey: string = `${controlUrl}\0${profileId}`;
+        if (controlUrl.length > 0 && profileId.length > 0 &&
+          this.persistedConnectConfigSeededKey !== seedKey && !this.persistedConnectConfigSeeding &&
+          typeof this.vpnCommandGateway.requestVpnConfig === 'function') {
+          if (this.readPersistedConnectConfig().length > 0) {
+            this.persistedConnectConfigSeededKey = seedKey;
+          } else {
+            this.persistedConnectConfigSeeding = true;
+            this.vpnCommandGateway.requestVpnConfig()
+              .then((cfg: string) => {
+                if (generation === this.host.getLifecycleGeneration() &&
+                  controlUrl === this.host.getControlServerURL() &&
+                  profileId === this.host.getAccountProfileId() &&
+                  !this.vpnOwnsBackendSnapshot() && !cfg.startsWith('FAILED')) {
+                  this.persistLastConnectConfig(cfg);
+                }
+              })
+              .catch(() => {})
+              .finally(() => {
+                this.persistedConnectConfigSeeding = false;
+              });
+          }
+        }
       } else if (snapshot.account.needsApproval || snapshot.status.includes('NeedsMachineAuth')) {
         this.host.setBackendReady(true);
         this.host.setBackendInitializationVisible(false);
@@ -706,6 +745,7 @@ export class VpnSessionController {
         this.host.setBackendInitializationVisible(false);
         this.host.setDevicesLoading(false);
         this.host.setHasAuthenticatedSession(false);
+        this.clearPersistedConnectConfig();
         this.clearCachedPeerDirectory();
         this.applyPeers([]);
         this.host.setExitNodes([]);
@@ -1021,7 +1061,8 @@ export class VpnSessionController {
       }
       const generation: number = this.host.getLifecycleGeneration();
       this.vpnBackendHandoffInFlight = true;
-      this.vpnCommandGateway.stopBackend()
+      const stopTask: Promise<string> = this.uiBackendPreemptPromise ?? this.vpnCommandGateway.stopBackend();
+      stopTask
         .then((status: string) => {
           if (generation !== this.host.getLifecycleGeneration()) {
             return;
@@ -1229,7 +1270,8 @@ export class VpnSessionController {
     }
     if (this.host.isConnectInProgress() || this.host.isDisconnectInProgress() ||
       this.backendRestartDeferred || this.vpnFailedExtensionRecoveryInFlight ||
-      this.vpnBackendHandoffInFlight || this.refreshVpnProbeStatus()) {
+      this.vpnBackendHandoffInFlight || this.uiBackendPreemptPromise !== undefined ||
+      this.refreshVpnProbeStatus()) {
       return;
     }
     if (await this.maybeAutoReconnectVpn(generation)) {
@@ -1239,7 +1281,8 @@ export class VpnSessionController {
     if (generation !== this.host.getLifecycleGeneration() || !this.host.isControlServerConfirmed() ||
       this.host.isConnectInProgress() || this.host.isDisconnectInProgress() ||
       this.backendRestartDeferred || this.vpnFailedExtensionRecoveryInFlight ||
-      this.vpnBackendHandoffInFlight || this.refreshVpnProbeStatus() ||
+      this.vpnBackendHandoffInFlight || this.uiBackendPreemptPromise !== undefined ||
+      this.refreshVpnProbeStatus() ||
       !this.host.getBackendStatus().startsWith('STOPPED')) {
       return;
     }
@@ -1311,6 +1354,70 @@ export class VpnSessionController {
     return await this.vpnCommandGateway.stopBackend();
   }
 
+  persistLastConnectConfig(config: string): void {
+    if (typeof this.vpnCommandGateway.saveLastConnectConfig !== 'function' ||
+      config.length === 0 || config.startsWith('FAILED')) {
+      return;
+    }
+    const controlUrl: string = this.host.getControlServerURL();
+    const profileId: string = this.host.getAccountProfileId();
+    if (this.vpnCommandGateway.saveLastConnectConfig(
+      this.host.getFilesDir(),
+      controlUrl,
+      profileId,
+      config
+    )) {
+      this.persistedConnectConfigSeededKey = `${controlUrl}\0${profileId}`;
+    }
+  }
+
+  readPersistedConnectConfig(): string {
+    if (typeof this.vpnCommandGateway.readLastConnectConfig !== 'function') {
+      return '';
+    }
+    return this.vpnCommandGateway.readLastConnectConfig(
+      this.host.getFilesDir(),
+      this.host.getControlServerURL(),
+      this.host.getAccountProfileId()
+    );
+  }
+
+  clearPersistedConnectConfig(filesDir?: string): void {
+    this.persistedConnectConfigSeededKey = '';
+    if (typeof this.vpnCommandGateway.clearLastConnectConfig !== 'function') {
+      return;
+    }
+    this.vpnCommandGateway.clearLastConnectConfig(filesDir ?? this.host.getFilesDir());
+  }
+
+  preemptUiBackendForConnect(): void {
+    if (this.vpnBackendHandoffInFlight || this.uiBackendPreemptPromise !== undefined ||
+      typeof this.vpnCommandGateway.stopBackend !== 'function') {
+      return;
+    }
+    const backendStatus: string = this.host.getBackendStatus();
+    if (!this.vpnBackendWasRunningBeforeConnect && !backendStatus.includes('starting') &&
+      !backendStatus.includes('state=Running')) {
+      return;
+    }
+    this.stopBackendReadinessPolling();
+    const generation: number = this.host.getLifecycleGeneration();
+    const task: Promise<string> = this.vpnCommandGateway.stopBackend();
+    this.uiBackendPreemptPromise = task;
+    task
+      .then((status: string) => {
+        if (generation === this.host.getLifecycleGeneration()) {
+          this.host.setBackendStatus(status);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (this.uiBackendPreemptPromise === task) {
+          this.uiBackendPreemptPromise = undefined;
+        }
+      });
+  }
+
   stageVpnConnectConfig(config: string): boolean {
     const staged: boolean = this.vpnCommandGateway.stageConnectConfig(
       this.host.getFilesDir(),
@@ -1320,6 +1427,7 @@ export class VpnSessionController {
     if (staged && config.length > 0 && !config.startsWith('FAILED')) {
       this.cachedVpnConnectConfig = config;
       this.cachedVpnConnectConfigAtMs = Date.now();
+      this.persistLastConnectConfig(config);
     }
     return staged;
   }
@@ -1547,18 +1655,29 @@ export class VpnSessionController {
   async backendVpnConfigWithRecovery(commandId: number): Promise<string> {
     let backendConfig: string = await this.vpnCommandGateway.requestVpnConfig();
     if (!backendConfig.startsWith('FAILED')) {
+      this.persistLastConnectConfig(backendConfig);
       return backendConfig;
+    }
+    if (this.host.hasAuthenticatedSession() && !this.needsLogin() &&
+      !this.host.isExitNodeUpdateInProgress() && !this.host.isRouteAllUpdateInProgress() &&
+      !this.host.isExitNodeLanUpdateInProgress()) {
+      const persistedConfig: string = this.readPersistedConnectConfig();
+      if (persistedConfig.length > 0) {
+        this.host.recordDiagnosticEvent('vpn_config_cached_cold_start', 'preflight');
+        return persistedConfig;
+      }
     }
     this.host.recordDiagnosticEvent('backend_recovery_requested', 'connect_preflight');
     this.startBackend(false);
-    for (let attempt: number = 0; attempt < 20; attempt++) {
-      await new Promise<void>((resolve: () => void) => setTimeout(resolve, 500));
+    for (let attempt: number = 0; attempt < 100; attempt++) {
+      await new Promise<void>((resolve: () => void) => setTimeout(resolve, 100));
       if (!this.host.isConnectInProgress() || !this.host.isControlServerConfirmed() ||
         !this.vpnCommandStateMachine.isActive(commandId)) {
         return backendConfig;
       }
       backendConfig = await this.vpnCommandGateway.requestVpnConfig();
       if (!backendConfig.startsWith('FAILED')) {
+        this.persistLastConnectConfig(backendConfig);
         this.host.recordDiagnosticEvent('backend_recovery_completed', 'connect_preflight');
         return backendConfig;
       }
@@ -1579,6 +1698,7 @@ export class VpnSessionController {
       this.host.recordDiagnosticEvent('vpn_authorization_declined', 'system');
     });
     this.clearVpnBackendHandoffFiles();
+    this.preemptUiBackendForConnect();
     this.host.setVpnStatus('Requesting HarmonyOS VPN authorization');
     const want: Want = this.vpnWant();
     const params: Record<string, Object> = { 'mesharcIntentMs': this.vpnAutoRecovery.token() };
@@ -2076,6 +2196,7 @@ export class VpnSessionController {
           if (!status.startsWith('FAILED')) {
             this.cachedVpnConnectConfig = '';
             this.cachedVpnConnectConfigAtMs = 0;
+            this.clearPersistedConnectConfig();
             this.refreshExitNodes();
             this.refreshBackendStatus();
           }
@@ -2153,6 +2274,7 @@ export class VpnSessionController {
           if (!status.startsWith('FAILED')) {
             this.cachedVpnConnectConfig = '';
             this.cachedVpnConnectConfigAtMs = 0;
+            this.clearPersistedConnectConfig();
             this.refreshBackendStatus();
           }
         }

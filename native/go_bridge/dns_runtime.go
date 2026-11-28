@@ -16,6 +16,7 @@ import (
 
 type dnsStartupInput struct {
 	sequence        int64
+	staged          bool
 	enabled         bool
 	resolvers       []string
 	tailnetEnabled  bool
@@ -77,6 +78,7 @@ func (b *backendController) dnsRuntimeCommand(text string) string {
 			return "FAILED | DNS runtime | stale startup"
 		}
 		b.dnsInput = dnsStartupInput{sequence: command.Sequence,
+			staged:  true,
 			enabled: command.Enabled || len(command.CustomResolvers) > 0, tailnetEnabled: command.Enabled,
 			resolvers: slices.Clone(command.Resolvers), customResolvers: slices.Clone(command.CustomResolvers),
 			searchDomains: slices.Clone(command.SearchDomains)}

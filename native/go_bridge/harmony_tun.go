@@ -17,7 +17,11 @@ import (
 // HarmonyOS owns interface creation and routing, so Linux TUN ioctls and
 // netlink monitoring are intentionally not used here.
 type harmonyTunDevice struct {
-	file             *os.File
+	mu               sync.Mutex
+	filePtr          atomic.Pointer[os.File]
+	attached         chan struct{}
+	closed           chan struct{}
+	closedFlag       atomic.Bool
 	mtu              int
 	events           chan tun.Event
 	closeOnce        sync.Once
@@ -27,13 +31,13 @@ type harmonyTunDevice struct {
 	writeByteCount   atomic.Uint64
 	readErrorCount   atomic.Uint64
 	writeErrorCount  atomic.Uint64
-	trafficSession   uint64
+	sessionAtomic    atomic.Uint64
 	dnsQueryCount    atomic.Uint64
 	dnsResponseCount atomic.Uint64
 	dnsAnswerCount   atomic.Uint64
 }
 
-func newHarmonyTunDevice(fd, mtu int) (*harmonyTunDevice, error) {
+func openHarmonyTunFile(fd int) (*os.File, error) {
 	if fd < 0 {
 		return nil, errors.New("invalid TUN descriptor")
 	}
@@ -50,17 +54,73 @@ func newHarmonyTunDevice(fd, mtu int) (*harmonyTunDevice, error) {
 		_ = unix.Close(duplicate)
 		return nil, err
 	}
-	device := &harmonyTunDevice{
-		file:           os.NewFile(uintptr(duplicate), "harmony-vpn-tun"),
-		mtu:            mtu,
-		events:         make(chan tun.Event, 2),
-		trafficSession: uint64(time.Now().UnixMilli()),
-	}
-	device.events <- tun.EventUp
-	return device, nil
+	return os.NewFile(uintptr(duplicate), "harmony-vpn-tun"), nil
 }
 
-func (d *harmonyTunDevice) File() *os.File { return d.file }
+func newHarmonyTunDeviceFromFile(file *os.File, mtu int) *harmonyTunDevice {
+	attached := make(chan struct{})
+	close(attached)
+	ts := uint64(time.Now().UnixMilli())
+	device := &harmonyTunDevice{
+		attached: attached,
+		closed:   make(chan struct{}),
+		mtu:      mtu,
+		events:   make(chan tun.Event, 4),
+	}
+	device.filePtr.Store(file)
+	device.sessionAtomic.Store(ts)
+	device.events <- tun.EventUp
+	return device
+}
+
+func newPendingHarmonyTunDevice(mtu int) *harmonyTunDevice {
+	device := &harmonyTunDevice{
+		attached: make(chan struct{}),
+		closed:   make(chan struct{}),
+		mtu:      mtu,
+		events:   make(chan tun.Event, 4),
+	}
+	device.events <- tun.EventUp
+	return device
+}
+
+func newHarmonyTunDevice(fd, mtu int) (*harmonyTunDevice, error) {
+	file, err := openHarmonyTunFile(fd)
+	if err != nil {
+		return nil, err
+	}
+	return newHarmonyTunDeviceFromFile(file, mtu), nil
+}
+
+func (d *harmonyTunDevice) isAttached() bool {
+	return d != nil && d.filePtr.Load() != nil
+}
+
+// attachFile transfers ownership of file to d only when returning nil.
+// Callers retain responsibility for closing file on error.
+func (d *harmonyTunDevice) attachFile(file *os.File) error {
+	if file == nil {
+		return errors.New("nil TUN file")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closedFlag.Load() {
+		return os.ErrClosed
+	}
+	if d.filePtr.Load() != nil {
+		return errors.New("TUN descriptor already attached")
+	}
+	d.filePtr.Store(file)
+	d.sessionAtomic.Store(uint64(time.Now().UnixMilli()))
+	if d.attached != nil {
+		close(d.attached)
+	}
+	return nil
+}
+
+func (d *harmonyTunDevice) File() *os.File {
+	return d.filePtr.Load()
+}
 
 func (d *harmonyTunDevice) Read(slab []byte, packets []tun.ReadPacket) (int, error) {
 	// The upstream slab API reserves headroom and tailroom around each packet.
@@ -69,9 +129,24 @@ func (d *harmonyTunDevice) Read(slab []byte, packets []tun.ReadPacket) (int, err
 	if len(packets) == 0 || len(slab) <= 2*spacing {
 		return 0, errors.New("invalid TUN read buffer")
 	}
+	file := d.filePtr.Load()
+	if file == nil {
+		if d.closedFlag.Load() || d.attached == nil {
+			return 0, os.ErrClosed
+		}
+		select {
+		case <-d.attached:
+			file = d.filePtr.Load()
+		case <-d.closed:
+			return 0, os.ErrClosed
+		}
+		if file == nil || d.closedFlag.Load() {
+			return 0, os.ErrClosed
+		}
+	}
 	packets[0] = tun.ReadPacket{}
 	buffer := slab[spacing : len(slab)-spacing]
-	n, err := readTunPacket(d.file, buffer)
+	n, err := readTunPacket(file, buffer)
 	if n > 0 {
 		packets[0] = tun.ReadPacket{Offset: spacing, Size: n}
 		d.readCount.Add(1)
@@ -86,7 +161,19 @@ func (d *harmonyTunDevice) Read(slab []byte, packets []tun.ReadPacket) (int, err
 }
 
 func (d *harmonyTunDevice) Write(bufs [][]byte, offset int) (int, error) {
-	return d.writePackets(d.file, bufs, offset)
+	for _, buf := range bufs {
+		if offset < 0 || offset > len(buf) {
+			return 0, errors.New("invalid TUN write buffer")
+		}
+	}
+	if d.closedFlag.Load() {
+		return 0, os.ErrClosed
+	}
+	file := d.filePtr.Load()
+	if file == nil {
+		return len(bufs), nil
+	}
+	return d.writePackets(file, bufs, offset)
 }
 
 func (d *harmonyTunDevice) writePackets(writer io.Writer, bufs [][]byte, offset int) (int, error) {
@@ -168,9 +255,23 @@ func (d *harmonyTunDevice) Events() <-chan tun.Event { return d.events }
 func (d *harmonyTunDevice) Close() error {
 	var err error
 	d.closeOnce.Do(func() {
-		d.events <- tun.EventDown
-		close(d.events)
-		err = d.file.Close()
+		d.mu.Lock()
+		d.closedFlag.Store(true)
+		file := d.filePtr.Load()
+		d.mu.Unlock()
+		if d.closed != nil {
+			close(d.closed)
+		}
+		if d.events != nil {
+			select {
+			case d.events <- tun.EventDown:
+			default:
+			}
+			close(d.events)
+		}
+		if file != nil {
+			err = file.Close()
+		}
 	})
 	return err
 }
@@ -184,7 +285,7 @@ func (d *harmonyTunDevice) packetCounts() (read uint64, written uint64) {
 // trafficCounts reports bytes for the current VPN TUN lifetime. Reading from
 // the TUN is device upload; writing decrypted packets back is device download.
 func (d *harmonyTunDevice) trafficCounts() (txBytes uint64, rxBytes uint64, session uint64) {
-	return d.readByteCount.Load(), d.writeByteCount.Load(), d.trafficSession
+	return d.readByteCount.Load(), d.writeByteCount.Load(), d.sessionAtomic.Load()
 }
 
 func (d *harmonyTunDevice) errorCounts() (readErrors uint64, writeErrors uint64) {

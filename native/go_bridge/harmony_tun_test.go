@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func TestHarmonyTunCloseInterruptsIdleReader(t *testing.T) {
 	defer d.Close()
 	// A deadline requires a runtime-pollable descriptor. Without it Close
 	// cannot evict an idle read and a destroyed TUN can remain referenced.
-	if err := d.file.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+	if err := d.File().SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("TUN descriptor cannot be interrupted: %v", err)
 	}
 	done := make(chan error, 1)
@@ -230,7 +231,7 @@ func TestHarmonyTunDuplicateSetsCloseOnExec(t *testing.T) {
 	}
 	defer device.Close()
 
-	rawConn, err := device.file.SyscallConn()
+	rawConn, err := device.File().SyscallConn()
 	if err != nil {
 		t.Fatalf("SyscallConn failed: %v", err)
 	}
@@ -255,5 +256,186 @@ func TestWriteTunPacketRejectsNoProgress(t *testing.T) {
 	}
 	if _, err := writeTunPacket(writer, []byte("packet")); !errors.Is(err, io.ErrNoProgress) {
 		t.Fatalf("writeTunPacket error = %v, want io.ErrNoProgress", err)
+	}
+}
+
+func TestPendingHarmonyTunBlocksReadDropsPreAttachWriteAndAttachesCleanly(t *testing.T) {
+	d := newPendingHarmonyTunDevice(1280)
+	defer d.Close()
+	if d.isAttached() {
+		t.Fatal("pending TUN reported attached before attachFile")
+	}
+
+	// Outbound writes before TUN attachment must succeed without recording errors.
+	n, err := d.Write([][]byte{[]byte("packet")}, 0)
+	if err != nil || n != 1 {
+		t.Fatalf("pre-attach Write = (%d, %v), want (1, nil)", n, err)
+	}
+	readErrs, writeErrs := d.errorCounts()
+	if readErrs != 0 || writeErrs != 0 {
+		t.Fatalf("pre-attach Write recorded errors (%d, %d)", readErrs, writeErrs)
+	}
+
+	readDone := make(chan error, 1)
+	slab := make([]byte, 64+2*tun.ReadPacketSpacing)
+	packets := make([]tun.ReadPacket, 1)
+	go func() {
+		_, e := d.Read(slab, packets)
+		readDone <- e
+	}()
+	select {
+	case e := <-readDone:
+		t.Fatalf("Read returned before attachFile: %v", e)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	tunFile, err := openHarmonyTunFile(fds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.attachFile(tunFile); err != nil {
+		t.Fatalf("attachFile failed: %v", err)
+	}
+	if !d.isAttached() {
+		t.Fatal("device still reported unattached after attachFile")
+	}
+	payload := []byte{0x45, 0, 0, 20}
+	if _, err := unix.Write(fds[1], payload); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e := <-readDone:
+		if e != nil {
+			t.Fatalf("Read after attachFile failed: %v", e)
+		}
+		if packets[0].Size != len(payload) || !bytes.Equal(slab[packets[0].Offset:packets[0].Offset+packets[0].Size], payload) {
+			t.Fatal("attached Read returned unexpected payload")
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Read stayed blocked after attachFile")
+	}
+}
+
+func TestPendingHarmonyTunCloseUnblocksReaderAndRejectsLateAttach(t *testing.T) {
+	d := newPendingHarmonyTunDevice(1280)
+	readDone := make(chan error, 1)
+	go func() {
+		_, e := d.Read(make([]byte, 64+2*tun.ReadPacketSpacing), make([]tun.ReadPacket, 1))
+		readDone <- e
+	}()
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close on pending TUN failed: %v", err)
+	}
+	select {
+	case e := <-readDone:
+		if !errors.Is(e, os.ErrClosed) {
+			t.Fatalf("Read error after Close = %v, want os.ErrClosed", e)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Close did not unblock pending Read")
+	}
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	tunFile, err := openHarmonyTunFile(fds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tunFile.Close()
+	if err := d.attachFile(tunFile); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("late attachFile error = %v, want os.ErrClosed", err)
+	}
+	if _, fdErr := unix.FcntlInt(tunFile.Fd(), unix.F_GETFD, 0); fdErr != nil {
+		t.Fatalf("attachFile closed caller descriptor on rejection: %v", fdErr)
+	}
+}
+
+func TestPendingHarmonyTunConcurrentTrafficCountsAndAttach(t *testing.T) {
+	d := newPendingHarmonyTunDevice(1280)
+	defer d.Close()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	tunFile, err := openHarmonyTunFile(fds[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stopWorkers := make(chan struct{})
+	done := make(chan error, 3)
+
+	go func() {
+		for {
+			select {
+			case <-stopWorkers:
+				done <- nil
+				return
+			default:
+				_, _, _ = d.trafficCounts()
+				_ = d.isAttached()
+			}
+		}
+	}()
+
+	go func() {
+		for {
+			select {
+			case <-stopWorkers:
+				done <- nil
+				return
+			default:
+				if _, wErr := d.Write([][]byte{[]byte{0x45, 0, 0, 20}}, 0); wErr != nil {
+					done <- wErr
+					return
+				}
+			}
+		}
+	}()
+
+	go func() {
+		slab := make([]byte, 64+2*tun.ReadPacketSpacing)
+		packets := make([]tun.ReadPacket, 1)
+		_, rErr := d.Read(slab, packets)
+		done <- rErr
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	if err := d.attachFile(tunFile); err != nil {
+		close(stopWorkers)
+		t.Fatalf("attachFile failed: %v", err)
+	}
+	if _, err := unix.Write(fds[1], []byte{0x45, 0, 0, 20}); err != nil {
+		close(stopWorkers)
+		t.Fatal(err)
+	}
+	if rErr := <-done; rErr != nil {
+		close(stopWorkers)
+		t.Fatalf("concurrent Read after attachFile failed: %v", rErr)
+	}
+	close(stopWorkers)
+	for i := 0; i < 2; i++ {
+		if wErr := <-done; wErr != nil {
+			t.Fatalf("concurrent Write failed: %v", wErr)
+		}
+	}
+	_, _, session := d.trafficCounts()
+	if session == 0 || !d.isAttached() {
+		t.Fatalf("expected attached device with non-zero traffic session, got attached=%v session=%d", d.isAttached(), session)
 	}
 }
