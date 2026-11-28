@@ -111,6 +111,7 @@ const TAILDROP_CACHE_RETENTION_MS: number = 7 * 24 * 60 * 60 * 1000;
 const VPN_CONNECT_CONFIG_TTL_MS: number = 15000;
 const VPN_BACKEND_STATUS_POLL_INTERVAL_MS: number = 100;
 const VPN_BACKEND_STATUS_MAX_ATTEMPTS: number = 180;
+const VPN_DNS_PLAN_RETRY_DELAY_MS: number = 30000;
 const FILE_WATCH_CLOSE_WRITE: number = 0x8;
 
 interface PeerSnapshotSignaturePayload {
@@ -228,6 +229,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private dnsRebuildInFlight: boolean = false;
   private dnsInternalRebuild: boolean = false;
   private dnsBootstrapInFlight: boolean = false;
+  private dnsStartupRecoveryPending: boolean = false;
   private dnsRecoverWithoutTailnetDns: boolean = false;
   private dnsSystemApplied: boolean = false;
   private backendHandoffCompleted: boolean = false;
@@ -390,6 +392,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     const resetHandoffFlag: boolean = Date.now() < 0;
     this.backendHandoffCompleted = resetHandoffFlag;
     this.usedPreStagedConnectConfig = resetHandoffFlag;
+    this.dnsStartupRecoveryPending = false;
     const startupConnection: vpnExtension.VpnConnection = this.vpnConnection;
     const controlSettings: ControlServerSettings = ControlServerConfig.load(this.context.filesDir);
     if (controlSettings.controlURL !== this.serverControlURL ||
@@ -737,6 +740,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
           if (typeof this.persistLastVpnConnectConfig === 'function') {
             this.persistLastVpnConnectConfig(backendConfigText);
           }
+          this.dnsStartupRecoveryPending = dnsDegradedZeroPhysical || dnsDegradedStartup;
+          if (dnsDegradedStartup) {
+            this.nextDnsBaseRefreshMs = Date.now() + VPN_DNS_PLAN_RETRY_DELAY_MS;
+          }
           this.writeStatus(finalStatus);
           this.recordDiagnosticEvent('vpn_connected', 'backend');
           // An optional peer probe must not delay the connection heartbeat.
@@ -809,8 +816,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
 
   private async refreshPhysicalDnsBase(): Promise<void> {
     const expected: DnsSystemPlan | undefined = this.dnsSystemPlan;
-    if (expected === undefined || this.destroying || this.explicitStopRequested || this.backendStopInFlight ||
-      this.dnsBaseRefreshInFlight || Date.now() < this.nextDnsBaseRefreshMs) return;
+    if (this.destroying || this.explicitStopRequested || this.backendStopInFlight ||
+      this.dnsRebuildInFlight || this.dnsBaseRefreshInFlight || Date.now() < this.nextDnsBaseRefreshMs) return;
+    if (expected === undefined && (!this.dnsStartupRecoveryPending || this.tunFd < 0 ||
+      !this.startupIntentAllowed() || !TailnetDnsPreferences.enabled(this.context.filesDir))) return;
     this.dnsBaseRefreshInFlight = true;
     this.nextDnsBaseRefreshMs = Date.now() + 5000;
     try {
@@ -818,7 +827,15 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       const physical: PhysicalDnsSnapshot = this.customDnsActive ?
         emptyPhysical : await PhysicalDnsService.read();
       if (this.destroying || this.explicitStopRequested || this.backendStopInFlight ||
-        this.dnsSystemPlan?.session !== expected.session) return;
+        this.dnsSystemPlan?.session !== expected?.session) return;
+      if (expected === undefined) {
+        if (physical.resolvers.length > 0 && this.startupIntentAllowed() &&
+          TailnetDnsPreferences.enabled(this.context.filesDir)) {
+          const recoveryKey: string = JSON.stringify([physical.networkId, physical.resolvers.slice().sort()]);
+          await this.rebuildDnsVpn(undefined, recoveryKey);
+        }
+        return;
+      }
       const fingerprint: string = JSON.stringify(physical);
       if (!this.customDnsActive && physical.resolvers.length === 0) {
         this.dnsBaseFingerprint = fingerprint;
@@ -847,7 +864,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.dnsBaseFingerprint = fingerprint;
       this.writeDnsSystemStatus('applied', true);
     } catch (_error) {
-      if (!this.destroying && !this.explicitStopRequested && !this.backendStopInFlight &&
+      if (expected !== undefined && !this.destroying && !this.explicitStopRequested && !this.backendStopInFlight &&
         this.dnsSystemPlan?.session === expected.session) this.writeDnsSystemStatus('unavailable', true);
     } finally { this.dnsBaseRefreshInFlight = false; }
   }
@@ -865,7 +882,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       !this.taildriveManualTransferInFlight && !this.taildriveControlInFlight && !this.dnsDiagnosticInFlight;
   }
 
-  private async rebuildDnsVpn(plan: DnsSystemPlan): Promise<void> {
+  private async rebuildDnsVpn(plan: DnsSystemPlan | undefined, recoveryKey: string = ''): Promise<void> {
     if (this.dnsRebuildInFlight || this.destroying || this.explicitStopRequested || this.backendStopInFlight ||
       !this.startupIntentAllowed()) {
       this.writeDnsSystemStatus('reconnect_required', true);
@@ -876,7 +893,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.writeDnsSystemStatus('reconfiguring', true);
       return;
     }
-    const key: string = JSON.stringify([plan.dnsAddresses, plan.searchDomains]);
+    const recoveringStartupDns: boolean = plan === undefined;
+    const key: string = plan === undefined ? recoveryKey : JSON.stringify([plan.dnsAddresses, plan.searchDomains]);
     if (!this.dnsRebuildPolicy.begin(key, Date.now())) {
       this.writeDnsSystemStatus('reconnect_required', true);
       return;
@@ -938,10 +956,14 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       // connection after destroy. Retain that SDK owner during DNS transitions.
       this.vpnConnection = connection ?? vpnExtension.createVpnConnection(this.context);
       await this.createProbeTun();
-      succeeded = !this.destroying && !this.explicitStopRequested && this.startupIntentAllowed() &&
-        this.dnsSystemPlan !== undefined && this.tunFd >= 0 &&
+      const running: boolean = !this.destroying && !this.explicitStopRequested && this.startupIntentAllowed() &&
+        this.tunFd >= 0 &&
         this.currentVisibleStatus.includes('state=Running') &&
         this.currentVisibleStatus.includes('tun=true');
+      succeeded = running && (this.dnsSystemPlan !== undefined ||
+        (recoveringStartupDns && !this.dnsStartupRecoveryPending));
+      // Startup can already have recreated a usable tunnel without DNS takeover.
+      if (running && recoveringStartupDns) return;
       if (!succeeded && !this.destroying && !this.explicitStopRequested && !this.startupIntentAllowed()) {
         const cancelledConnection: vpnExtension.VpnConnection | undefined = this.vpnConnection ?? connection;
         await this.finishDestroyedBackend(cancelledConnection);
@@ -972,6 +994,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
             this.currentVisibleStatus.includes('state=Running') &&
             this.currentVisibleStatus.includes('tun=true');
           if (fallbackRunning) {
+            this.dnsStartupRecoveryPending = recoveringStartupDns;
             this.writeDnsSystemStatus('unavailable', false);
             return;
           }

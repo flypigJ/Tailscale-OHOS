@@ -130,6 +130,30 @@ test('a failed new DNS session recovers the tunnel without Tailnet DNS when fall
   assert.equal(attempts,2);
   assert.ok(f.trace.includes('cleanup'));assert.equal(f.owner.dnsSystemPlan,undefined);assert.equal(f.owner.currentVisibleStatus,'FAILED | VPN DNS | reconfiguration unavailable');
 });
+
+test('startup DNS recovery keeps a usable fallback TUN and limits retries on the same network', async () => {
+  const f = fixture();
+  let starts = 0;
+  f.owner.dnsSystemPlan = undefined;
+  f.owner.dnsStartupRecoveryPending = true;
+  f.owner.createProbeTun = async () => {
+    starts++;
+    f.owner.tunFd = 11;
+    f.owner.currentVisibleStatus = 'OK | state=Running | tun=true';
+  };
+
+  for (const now of [10000, 20000, 40000, 70000]) {
+    f.now = now;
+    await f.owner.rebuildDnsVpn(undefined, 'current-network');
+  }
+
+  assert.equal(starts, 2);
+  assert.equal(f.trace.filter(phase => phase === 'destroy').length, 2);
+  assert.equal(f.trace.includes('cleanup'), false);
+  assert.equal(f.owner.tunFd, 11);
+  assert.equal(f.owner.dnsStartupRecoveryPending, true);
+});
+
 test('zero physical DNS resolvers during refresh skip Go update and preserve the running tunnel',async()=>{
   const f=fixture();f.physical={networkId:3,resolvers:[]};
   f.owner.rebuildDnsVpn=async()=>assert.fail('zero resolvers must not trigger rebuild');

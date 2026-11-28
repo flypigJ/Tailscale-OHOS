@@ -494,7 +494,7 @@ function extensionFixture() {
   f.profileToken = 'default:0'; f.nativeRoots = [];
   f.pause = async name => { f.trace.push(name); const gate = f.gates.get(name); if (gate) await gate.promise; };
   Object.assign(f.sandbox, {
-    BUNDLE_NAME: 'test', DOMAIN: 1, TAG: 'test', VPN_EXISTS_ERROR_CODE: 2203002,
+    BUNDLE_NAME: 'test', DOMAIN: 1, TAG: 'test', VPN_EXISTS_ERROR_CODE: 2203002, VPN_DNS_PLAN_RETRY_DELAY_MS: 30000,
     ControlServerConfig: { load: () => ({ confirmed: true, controlURL: 'https://test.invalid' }) },
     ControlServerPresets: { ensure: () => ({ servers: [] }) },
     AccountProfiles: { token: () => f.profileToken },
@@ -525,7 +525,8 @@ function extensionFixture() {
     }
   });
   const methods = ['startupIntentAllowed', 'createProbeTun', 'stopCancelledStartup',
-    'finishDestroyedBackend', 'stopNativeBackend', 'finishNativeStop', 'waitForDnsSystemPlan'].map(n => method(extensionSource, n)).join('\n');
+    'finishDestroyedBackend', 'stopNativeBackend', 'finishNativeStop', 'waitForDnsSystemPlan',
+    'refreshPhysicalDnsBase'].map(n => method(extensionSource, n)).join('\n');
   vm.runInNewContext(clean('class Extension {\n' + methods + '\n}') + '\nglobalThis.Extension = Extension;', f.sandbox);
   const e = new f.sandbox.Extension();
   f.originalConnection = {
@@ -609,6 +610,30 @@ test('an unavailable exit route cannot be installed from a handed-off default ro
   assert.ok(f.trace.includes('dns-bootstrap-start'));
   assert.ok(f.trace.includes('native-stop'));
   assert.equal(f.statuses.at(-1), failure);
+});
+
+test('MagicDNS degraded at startup schedules recovery when physical DNS comes back', async () => {
+  const f = extensionFixture();
+  f.dnsEnabled = true;
+  let physicalAvailable = false;
+  let rebuilds = 0;
+  f.sandbox.PhysicalDnsService.read = async () => {
+    if (!physicalAvailable) throw new Error('physical DNS unavailable');
+    return { networkId: 1, resolvers: ['192.0.2.53'] };
+  };
+  f.e.waitForVpnBackend = async () => 'OK | state=Running | tun=true';
+  f.e.writeStatus = status => { f.e.currentVisibleStatus = status; };
+  f.e.rebuildDnsVpn = async () => { rebuilds++; };
+
+  await f.e.createProbeTun();
+  assert.equal(f.e.tunFd, 7);
+  assert.equal(f.dnsStatus.at(-1).state, 'unavailable');
+  await f.e.refreshPhysicalDnsBase();
+  assert.equal(rebuilds, 0);
+  physicalAvailable = true;
+  f.now += 5000;
+  await f.e.refreshPhysicalDnsBase();
+  assert.equal(rebuilds, 1);
 });
 
 for (const tailnet of [false,true]) test('custom DNS uses the compiled lifecycle with Tailnet opt-in '+tailnet, async () => {
@@ -935,6 +960,8 @@ test('DNS-on proceeds without OS DNS takeover when control plane reports not_req
   assert.ok(f.trace.includes('native-stop'));
   assert.deepEqual(f.dnsStatus.at(-1), { state: 'disabled', applied: false });
   assert.ok(f.events.some(e => e[0] === 'vpn_dns_not_required'));
+  f.e.rebuildDnsVpn = async () => assert.fail('passthrough must not schedule DNS recovery');
+  await f.e.refreshPhysicalDnsBase();
 });
 
 test('pre-TUN waitForDnsSystemPlan timeout degrades for Tailnet DNS and fails for explicit custom DNS', async () => {
@@ -955,6 +982,13 @@ test('pre-TUN waitForDnsSystemPlan timeout degrades for Tailnet DNS and fails fo
   assert.deepEqual(createdConfigs[0].dnsAddresses, []);
   assert.deepEqual(f.dnsStatus.at(-1), { state: 'unavailable', applied: false });
   assert.ok(f.events.some(e => e[0] === 'vpn_dns_plan_degraded'));
+  let rebuilds = 0;
+  f.e.rebuildDnsVpn = async () => { rebuilds++; };
+  await f.e.refreshPhysicalDnsBase();
+  assert.equal(rebuilds, 0);
+  f.now += f.sandbox.VPN_DNS_PLAN_RETRY_DELAY_MS;
+  await f.e.refreshPhysicalDnsBase();
+  assert.equal(rebuilds, 1);
 
   const custom = extensionFixture();
   custom.customDnsEnabled = true;
