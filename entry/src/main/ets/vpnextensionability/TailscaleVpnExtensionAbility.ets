@@ -543,7 +543,13 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     if (await this.stopCancelledStartup(startupConnection)) {
       return;
     }
-    if (backendConfigText.startsWith('FAILED | backend handoff')) {
+    if (backendConfigText.startsWith('FAILED')) {
+      await this.finishDestroyedBackend(startupConnection);
+      if (this.vpnConnection === startupConnection) {
+        this.vpnConnection = undefined;
+        this.tunFd = -1;
+      }
+      this.dnsSystemPlan = undefined;
       this.writeDnsSystemStatus('stopped', false);
       this.writeStatus(backendConfigText);
       return;
@@ -672,11 +678,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         this.backendRestartPromise = restart;
         const restartStatus: string = await restart;
         if (await this.stopCancelledStartup(startupConnection)) return;
-        const finalStatus: string = await this.waitForVpnBackend(restartStatus);
+        const finalStatus: string = await this.waitForVpnBackend(restartStatus, false);
         if (await this.stopCancelledStartup(startupConnection)) {
           return;
         }
-        this.writeStatus(finalStatus);
         if (finalStatus.includes('state=Running')) {
           if (useTailnetDns && this.dnsSystemPlan !== undefined) {
             const expected: DnsSystemPlan = this.dnsSystemPlan;
@@ -688,45 +693,51 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
             this.dnsSystemPlan = actual;
             this.writeDnsSystemStatus('applied', true);
           }
-          if (!useTailnetDns && !this.dnsInternalRebuild && Boolean(this.usedPreStagedConnectConfig) &&
-            typeof nativeBridge.backendVpnConfigAsync === 'function') {
-            const liveConfig: string = await nativeBridge.backendVpnConfigAsync();
+          if (!useTailnetDns && Boolean(this.usedPreStagedConnectConfig)) {
+            const liveConfig: string = await nativeBridge.backendVpnConfigAsync()
+              .catch((): string => 'FAILED | VPN config | live validation unavailable');
             if (await this.stopCancelledStartup(startupConnection)) return;
-            if (!liveConfig.startsWith('FAILED')) {
-              if (typeof this.persistLastVpnConnectConfig === 'function') {
-                this.persistLastVpnConnectConfig(liveConfig);
+            const configChanged: boolean = liveConfig !== backendConfigText;
+            if (liveConfig.startsWith('FAILED') || (configChanged && this.dnsInternalRebuild)) {
+              await this.finishDestroyedBackend(startupConnection);
+              if (this.vpnConnection === startupConnection) {
+                this.vpnConnection = undefined;
+                this.tunFd = -1;
               }
-              if (liveConfig !== backendConfigText) {
-                this.stageVpnReconnectConfig(liveConfig);
-                this.recordDiagnosticEvent('vpn_config_changed_rebuild', 'create');
-                this.dnsInternalRebuild = true;
+              this.writeStatus(liveConfig.startsWith('FAILED') ? liveConfig : 'FAILED | VPN config | changed during startup');
+              return;
+            }
+            if (configChanged) {
+              this.stageVpnReconnectConfig(liveConfig);
+              this.recordDiagnosticEvent('vpn_config_changed_rebuild', 'create');
+              this.dnsInternalRebuild = true;
+              try {
+                this.backendStopInFlight = true;
                 try {
-                  this.backendStopInFlight = true;
-                  try {
-                    await startupConnection.destroy();
-                    if (this.vpnConnection === startupConnection) {
-                      this.vpnConnection = undefined;
-                      this.tunFd = -1;
-                    }
-                    await this.stopNativeBackend();
-                  } finally {
-                    this.backendStopInFlight = false;
+                  await startupConnection.destroy();
+                  if (this.vpnConnection === startupConnection) {
+                    this.vpnConnection = undefined;
+                    this.tunFd = -1;
                   }
-                  if (await this.stopCancelledStartup(startupConnection)) return;
-                  this.nativeStopPromise = undefined;
-                  this.backendRestartPromise = undefined;
-                  this.vpnConnection = startupConnection;
-                  await this.createProbeTun();
-                  return;
+                  await this.stopNativeBackend();
                 } finally {
-                  this.dnsInternalRebuild = false;
+                  this.backendStopInFlight = false;
                 }
+                if (await this.stopCancelledStartup(startupConnection)) return;
+                this.nativeStopPromise = undefined;
+                this.backendRestartPromise = undefined;
+                this.vpnConnection = startupConnection;
+                await this.createProbeTun();
+                return;
+              } finally {
+                this.dnsInternalRebuild = false;
               }
             }
           }
           if (typeof this.persistLastVpnConnectConfig === 'function') {
             this.persistLastVpnConnectConfig(backendConfigText);
           }
+          this.writeStatus(finalStatus);
           this.recordDiagnosticEvent('vpn_connected', 'backend');
           // An optional peer probe must not delay the connection heartbeat.
           this.startStatusUpdates();
@@ -736,6 +747,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
             return;
           }
           this.writePeerStatus(peerStatus);
+        } else {
+          this.writeStatus(finalStatus);
         }
       } else {
         const backendState: string = backendConfigText.startsWith('FAILED') ?
@@ -1245,7 +1258,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       return 'FAILED | VPN config | control server not configured';
     }
     const handedOffConfig: string = this.consumeVpnConnectConfig();
-    if (handedOffConfig.length > 0) {
+    const handedOffRoutes: string[] = (handedOffConfig.split('|')[2] ?? '').split(',');
+    // Verify an exit route before handing it to the system VPN, even after a cache hit.
+    const hasDefaultRoute: boolean = handedOffRoutes.some((route: string) => route.endsWith('/0'));
+    if (handedOffConfig.length > 0 && !hasDefaultRoute) {
       this.usedPreStagedConnectConfig = true;
       this.recordDiagnosticEvent('vpn_config_handoff_used', 'preflight');
       return handedOffConfig;
@@ -1343,7 +1359,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     return compactVersion;
   }
 
-  private async waitForVpnBackend(initialStatus: string): Promise<string> {
+  private async waitForVpnBackend(initialStatus: string, publishRunning: boolean = true): Promise<string> {
     if (this.destroying || this.explicitStopRequested || this.backendStopInFlight) {
       return 'FAILED | VPN backend | extension stopped';
     }
@@ -1351,7 +1367,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       return initialStatus;
     }
     if (initialStatus.includes('state=Running')) {
-      this.writeStatus(initialStatus);
+      if (publishRunning) this.writeStatus(initialStatus);
       return initialStatus;
     }
     let backendStatus: string = initialStatus;
@@ -1378,7 +1394,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
           this.writePeerSnapshot(snapshot.peers, snapshot.meshArcReceiver, snapshot.account);
         }
       }
-      if (backendStatus !== visibleStatus) {
+      if (backendStatus !== visibleStatus && (publishRunning || !backendStatus.includes('state=Running'))) {
         visibleStatus = backendStatus;
         this.writeStatus(backendStatus);
       }

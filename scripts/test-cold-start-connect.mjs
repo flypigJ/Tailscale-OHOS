@@ -229,13 +229,13 @@ function createControllerFixture(options = {}) {
   return { mem, scope, state, calls, ctrl };
 }
 
-test('cold-start backendVpnConfigWithRecovery uses persisted config in 0ms for matching server/profile and invalidates on exit-node, routeAll, or profile mismatch', async () => {
+test('cold-start preflight uses persisted config for matching server and profile when the backend is not ready', async () => {
   const f = createControllerFixture();
   f.ctrl.persistLastConnectConfig('100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24');
   assert.equal(f.mem.files.has('/files/vpn-last-connect-config-v1.json'), true);
 
-  // Instant 0ms cold-start hit without starting UI backend again.
-  const cfg = await f.ctrl.backendVpnConfigWithRecovery(1);
+  const commandId = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+  const cfg = await f.ctrl.backendVpnConfigWithRecovery(commandId, f.state.lifecycleGeneration);
   assert.equal(cfg, '100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24');
   assert.equal(f.calls.startBackend.length, 0);
   assert.ok(f.calls.events.some(e => e[0] === 'vpn_config_cached_cold_start'));
@@ -260,6 +260,54 @@ test('cold-start backendVpnConfigWithRecovery uses persisted config in 0ms for m
   f.ctrl.queueNetworkSettingUpdate('routeAll', false);
   await f.ctrl.routeAllUpdatePromise;
   assert.equal(f.ctrl.readPersistedConnectConfig(), '');
+});
+
+test('an authoritative exit-route failure bypasses both disk and warm reconnect caches', async () => {
+  const cached = '100.64.0.9|fd7a:115c:a1e0::9|0.0.0.0/0,::/0';
+  for (const reason of ['exit node restore pending', 'exit route unavailable']) {
+    for (const warm of [false, true]) {
+      const f = createControllerFixture({
+        backendStatus: 'OK | state=Running | tun=false',
+        liveVpnConfig: `FAILED | VPN config | ${reason}`
+      });
+      f.ctrl.persistLastConnectConfig(cached);
+      if (warm) {
+        f.ctrl.backendRestartDeferred = true;
+        f.ctrl.cachedVpnConnectConfig = cached;
+        f.ctrl.cachedVpnConnectConfigAtMs = f.scope.Date.now();
+      }
+      f.scope.setTimeout = callback => queueMicrotask(callback);
+      f.ctrl.startBackendReadinessPolling = () => {};
+      const commandId = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+      f.ctrl.connectCommandId = commandId;
+      f.state.connectInProgress = true;
+
+      await f.ctrl.startVpnProbe(commandId);
+
+      assert.equal(f.mem.files.has('/files/vpn-connect-config.json'), false);
+      assert.equal(f.calls.startVpnExtension, 0);
+      assert.equal(f.state.vpnStatus, 'FAILED | VPN preflight | configuration unavailable');
+      assert.ok(f.calls.events.some(event => event[0] === 'backend_recovery_failed'));
+    }
+  }
+});
+
+test('preflight ignores a native config result after the UI lifecycle changes', async () => {
+  const f = createControllerFixture();
+  const nativeResult = deferred();
+  f.ctrl.vpnCommandGateway.requestVpnConfig = () => nativeResult.promise;
+  const commandId = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+  f.ctrl.connectCommandId = commandId;
+  f.state.connectInProgress = true;
+
+  const preflight = f.ctrl.startVpnProbe(commandId);
+  f.state.lifecycleGeneration++;
+  nativeResult.resolve('100.64.0.9|fd7a:115c:a1e0::9|');
+  await preflight;
+
+  assert.equal(f.mem.files.has('/files/vpn-last-connect-config-v1.json'), false);
+  assert.equal(f.mem.files.has('/files/vpn-connect-config.json'), false);
+  assert.equal(f.calls.startVpnExtension, 0);
 });
 
 test('startBackend(true, false) defers UI tsnet startup when auto-recovery is armed while startBackend(false) starts normally', () => {

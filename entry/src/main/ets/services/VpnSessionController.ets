@@ -75,6 +75,7 @@ const FILE_WATCH_CLOSE_WRITE: number = 0x8;
 const FAST_RECONNECT_TTL_MS: number = 15000;
 const VPN_STOP_POLL_INTERVAL_MS: number = 50;
 const VPN_STOP_POLL_MAX_ATTEMPTS: number = 150;
+const VPN_CONFIG_BACKEND_NOT_READY: string = 'FAILED | VPN config | backend not ready';
 
 export interface VpnTrafficSample {
   downloadBytesPerSecond: number;
@@ -1382,6 +1383,12 @@ export class VpnSessionController {
     );
   }
 
+  canUseCachedConnectConfig(): boolean {
+    return this.host.hasAuthenticatedSession() && !this.needsLogin() &&
+      !this.host.isExitNodeUpdateInProgress() && !this.host.isRouteAllUpdateInProgress() &&
+      !this.host.isExitNodeLanUpdateInProgress();
+  }
+
   clearPersistedConnectConfig(filesDir?: string): void {
     this.persistedConnectConfigSeededKey = '';
     if (typeof this.vpnCommandGateway.clearLastConnectConfig !== 'function') {
@@ -1612,21 +1619,23 @@ export class VpnSessionController {
     if (!this.vpnCommandStateMachine.isActive(commandId)) {
       return;
     }
+    const generation: number = this.host.getLifecycleGeneration();
     try {
-      if (this.tryFastReconnect(commandId)) {
-        return;
-      }
-      const backendConfig: string = await this.backendVpnConfigWithRecovery(commandId);
-      if (!this.vpnCommandStateMachine.isActive(commandId)) {
+      const backendConfig: string | undefined = await this.backendVpnConfigWithRecovery(commandId, generation);
+      if (backendConfig === undefined || generation !== this.host.getLifecycleGeneration() ||
+        !this.vpnCommandStateMachine.isActive(commandId)) {
         return;
       }
       if (backendConfig.startsWith('FAILED')) {
         this.host.recordDiagnosticEvent('vpn_preflight_failed', 'backend_config');
         this.cancelVpnAutoRecovery();
-        this.host.setVpnStatus('Sign in to Tailscale before connecting');
+        const needsLogin: boolean = this.needsLogin() || !this.host.hasAuthenticatedSession();
+        this.host.setVpnStatus(needsLogin ? 'Sign in to Tailscale before connecting' :
+          'FAILED | VPN preflight | configuration unavailable');
         this.clearConnectionCompletionTimer();
         this.setConnectInProgress(false);
-        this.vpnCommandStateMachine.complete(commandId, VpnCommandState.NEEDS_LOGIN);
+        this.vpnCommandStateMachine.complete(commandId,
+          needsLogin ? VpnCommandState.NEEDS_LOGIN : VpnCommandState.STOPPED);
         return;
       }
       if (this.stageVpnConnectConfig(backendConfig)) {
@@ -1641,7 +1650,7 @@ export class VpnSessionController {
       }
       this.requestVpnExtensionStart(commandId);
     } catch (_error) {
-      if (!this.vpnCommandStateMachine.isActive(commandId)) {
+      if (generation !== this.host.getLifecycleGeneration() || !this.vpnCommandStateMachine.isActive(commandId)) {
         return;
       }
       this.host.recordDiagnosticEvent('vpn_preflight_failed', 'exception');
@@ -1652,15 +1661,20 @@ export class VpnSessionController {
     }
   }
 
-  async backendVpnConfigWithRecovery(commandId: number): Promise<string> {
+  async backendVpnConfigWithRecovery(commandId: number, generation: number): Promise<string | undefined> {
+    const current: () => boolean = (): boolean => generation === this.host.getLifecycleGeneration() &&
+      this.vpnCommandStateMachine.isActive(commandId);
     let backendConfig: string = await this.vpnCommandGateway.requestVpnConfig();
+    if (!current()) {
+      return undefined;
+    }
     if (!backendConfig.startsWith('FAILED')) {
-      this.persistLastConnectConfig(backendConfig);
       return backendConfig;
     }
-    if (this.host.hasAuthenticatedSession() && !this.needsLogin() &&
-      !this.host.isExitNodeUpdateInProgress() && !this.host.isRouteAllUpdateInProgress() &&
-      !this.host.isExitNodeLanUpdateInProgress()) {
+    if (backendConfig === VPN_CONFIG_BACKEND_NOT_READY && this.canUseCachedConnectConfig()) {
+      if (this.tryFastReconnect(commandId)) {
+        return undefined;
+      }
       const persistedConfig: string = this.readPersistedConnectConfig();
       if (persistedConfig.length > 0) {
         this.host.recordDiagnosticEvent('vpn_config_cached_cold_start', 'preflight');
@@ -1671,13 +1685,14 @@ export class VpnSessionController {
     this.startBackend(false);
     for (let attempt: number = 0; attempt < 100; attempt++) {
       await new Promise<void>((resolve: () => void) => setTimeout(resolve, 100));
-      if (!this.host.isConnectInProgress() || !this.host.isControlServerConfirmed() ||
-        !this.vpnCommandStateMachine.isActive(commandId)) {
-        return backendConfig;
+      if (!this.host.isConnectInProgress() || !this.host.isControlServerConfirmed() || !current()) {
+        return undefined;
       }
       backendConfig = await this.vpnCommandGateway.requestVpnConfig();
+      if (!current()) {
+        return undefined;
+      }
       if (!backendConfig.startsWith('FAILED')) {
-        this.persistLastConnectConfig(backendConfig);
         this.host.recordDiagnosticEvent('backend_recovery_completed', 'connect_preflight');
         return backendConfig;
       }

@@ -571,6 +571,46 @@ test('DNS-on mismatched new-session plan destroys the new TUN and stops its back
   assert.equal(f.trace.includes('status-start'), false); assert.equal(f.dnsStatus.at(-1).applied, false);
 });
 
+test('an unverified handed-off VPN config cannot publish a connected tunnel', async () => {
+  const f = extensionFixture();
+  const failure = 'FAILED | VPN config | exit route unavailable';
+  f.e.restoreBackendVpnConfig = async () => {
+    f.e.usedPreStagedConnectConfig = true;
+    return '100.64.0.1|fd7a:115c:a1e0::1|10.20.0.0/16';
+  };
+  f.e.waitForVpnBackend = async () => 'OK | state=Running | tun=true';
+  f.sandbox.nativeBridge.backendVpnConfigAsync = async () => failure;
+  f.e.persistLastVpnConnectConfig = () => f.trace.push('persist');
+
+  await f.e.createProbeTun();
+
+  assert.equal(f.e.tunFd, -1);
+  assert.equal(f.statuses.at(-1), failure);
+  assert.equal(f.statuses.some(status => status.includes('tun=true')), false);
+  assert.equal(f.events.some(event => event[0] === 'vpn_connected'), false);
+  assert.ok(f.trace.includes('tun-destroy'));
+  assert.ok(f.trace.includes('native-stop'));
+  assert.equal(f.trace.includes('persist'), false);
+});
+
+test('an unavailable exit route cannot be installed from a handed-off default route', async () => {
+  const f = extensionFixture();
+  const failure = 'FAILED | VPN config | exit route unavailable';
+  const restore = method(extensionSource, 'restoreBackendVpnConfig');
+  vm.runInNewContext(clean('class Restore {\n' + restore + '\n}\nglobalThis.Restore = Restore;'), f.sandbox);
+  f.e.restoreBackendVpnConfig = f.sandbox.Restore.prototype.restoreBackendVpnConfig;
+  f.e.consumeVpnConnectConfig = () => '100.64.0.1|fd7a:115c:a1e0::1|0.0.0.0/0,::/0';
+  f.sandbox.nativeBridge.backendVpnConfigAsync = async () => failure;
+  f.sandbox.setTimeout = queueMicrotask;
+
+  await f.e.createProbeTun();
+
+  assert.equal(f.trace.includes('create'), false);
+  assert.ok(f.trace.includes('dns-bootstrap-start'));
+  assert.ok(f.trace.includes('native-stop'));
+  assert.equal(f.statuses.at(-1), failure);
+});
+
 for (const tailnet of [false,true]) test('custom DNS uses the compiled lifecycle with Tailnet opt-in '+tailnet, async () => {
   const f=extensionFixture(); f.dnsEnabled=tailnet; f.customDnsEnabled=true;
   await f.e.createProbeTun();
