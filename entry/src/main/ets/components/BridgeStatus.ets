@@ -168,6 +168,7 @@ interface SettingsCategoryRowData {
   title: ResourceStr;
   summary: ResourceStr;
   rowId: string;
+  pageName?: string;
   action: () => void;
 }
 
@@ -416,6 +417,10 @@ export struct BridgeStatus {
   @State connectionButtonPressed: boolean = false;
   @State nativeSettingsPage: string = 'background';
   @State settingsDetailActive: boolean = false;
+  @State activeSettingsDetailPage: string = '';
+  @State hoveredSettingsRowId: string = '';
+  @State hoveredLocalDevice: boolean = false;
+  @State hoveredTransferKey: string = '';
   @State @Watch('onSecurityPrivacyStateChanged') appLockEnabled: boolean = false;
   @State @Watch('onSecurityPrivacyStateChanged') folderLockEnabled: boolean = false;
   @State @Watch('onSecurityPrivacyStateChanged') securityPreferencesReady: boolean = false;
@@ -468,6 +473,7 @@ export struct BridgeStatus {
   @State selectedPeerTitleSystem: string = '';
   @State selectedPeerTitleOnline: boolean = false;
   @State expandedPeerKeys: string[] = [];
+  @State hoveredPeerKey: string = '';
   @State taildriveTargetMachineName: string = '';
   @State taildriveTargetRequestId: number = 0;
   private remoteFilesNavigationRequestId: number = 0;
@@ -1028,6 +1034,9 @@ export struct BridgeStatus {
 
   private applyPeers(peers: PeerSummary[]): void {
     this.vpnSessionController.applyPeers(peers);
+    if (typeof this.isExpandedLayout === 'function' && this.isExpandedLayout()) {
+      this.ensureExpandedSelectedPeer();
+    }
   }
 
   aboutToAppear(): void {
@@ -1776,14 +1785,19 @@ export struct BridgeStatus {
 
   private revealBackgroundRunningSetting(): void {
     const request: number = ++this.backgroundRunningReveal;
+    const twoColumn: boolean = this.isSettingsTwoColumnLayout();
     this.backgroundRunningHighlighted = false;
     this.settingsPathStack.clear();
     this.navigateToNavigationTab('settings', false);
+    if (twoColumn) {
+      this.scheduleLifecycleTask(() => this.openSettingsDetail('background-running'), 32);
+    }
     this.scheduleLifecycleTask(() => this.scrollToBackgroundRunning(request, 0), 150);
   }
 
   private scrollToBackgroundRunning(request: number, attempt: number): void {
-    if (request !== this.backgroundRunningReveal || this.activeNavigationId !== 'settings' || this.settingsDetailActive) {
+    if (request !== this.backgroundRunningReveal || this.activeNavigationId !== 'settings' ||
+      (this.settingsDetailActive && !this.isSettingsTwoColumnLayout())) {
       return;
     }
     const ui = this.getUIContext();
@@ -1810,7 +1824,7 @@ export struct BridgeStatus {
         if (request === this.backgroundRunningReveal) {
           ui.animateTo({ duration: MotionTokens.duration(140), curve: Curve.EaseInOut }, () => {
             this.backgroundRunningHighlighted = highlighted && this.activeNavigationId === 'settings' &&
-              !this.settingsDetailActive;
+              (!this.settingsDetailActive || this.isSettingsTwoColumnLayout());
           });
         }
       }, 260 + edge * 340);
@@ -3835,6 +3849,13 @@ export struct BridgeStatus {
     }
     this.layoutWidth = nextWidth;
     this.layoutHeight = nextHeight;
+    if (!wasExpandedLayout && this.isExpandedLayout()) {
+      if (this.deviceDetailVisible) {
+        this.deviceDetailVisible = false;
+        this.stopDeviceDetailRefreshPolling();
+      }
+      this.ensureExpandedSelectedPeer();
+    }
     if (wasWideNavigation !== this.isWideNavigation() || wasExpandedLayout !== this.isExpandedLayout()) {
       this.scheduleLifecycleTask(() => this.restoreHomePeerScrollAnchor(), 32);
     }
@@ -3843,6 +3864,125 @@ export struct BridgeStatus {
     }
     if (settingsTwoColumnLayoutChanged) {
       this.scheduleSettingsScrollRestore();
+    }
+    if (this.isSettingsTwoColumnLayout()) {
+      this.scheduleLifecycleTask(() => this.ensureTwoColumnSettingsSelection(), 16);
+    }
+  }
+
+  private orderedHomePeers(): PeerSummary[] {
+    return this.homeOnlinePeers().concat(this.homeOfflinePeers());
+  }
+
+  private ensureExpandedSelectedPeer(): void {
+    const peers: PeerSummary[] = this.orderedHomePeers();
+    if (peers.length === 0) {
+      return;
+    }
+    const existing: PeerSummary | undefined = peers.find((item: PeerSummary) => item.key === this.selectedPeerKey);
+    const target: PeerSummary = existing ?? peers[0];
+    if (this.selectedPeerKey !== target.key) {
+      this.selectedPeerKey = target.key;
+    }
+    if (this.isConnected() && this.peerEffectivelyOnline(target) && target.addresses.length > 0) {
+      this.refreshPeerServices(target, false);
+    }
+  }
+
+  private expandedSelectedPeer(): PeerSummary | undefined {
+    const peers: PeerSummary[] = this.orderedHomePeers();
+    if (peers.length === 0) {
+      return undefined;
+    }
+    const selected: PeerSummary | undefined = peers.find((item: PeerSummary) => item.key === this.selectedPeerKey);
+    return selected ?? peers[0];
+  }
+
+  private selectExpandedPeer(peer: PeerSummary): void {
+    if (this.isDiagnosticDeviceListPeer(peer)) {
+      this.diagnosticDeviceListLastClicked = this.peerDisplayName(peer.name);
+      this.recordFeatureDiagnosticEvent('device_list_scroll_verification_clicked', peer.key);
+    }
+    this.selectedPeerKey = peer.key;
+    if (this.isConnected() && this.peerEffectivelyOnline(peer) && peer.addresses.length > 0) {
+      this.refreshPeerServices(peer, false);
+    }
+  }
+
+  private withExpandedPeer(peerKey: string, action: (peer: PeerSummary) => void): void {
+    if (!this.appShellReady || this.appLockRequired || this.appLockAuthenticating) {
+      return;
+    }
+    const peer: PeerSummary | undefined = this.expandedSelectedPeer();
+    if (peer !== undefined && peer.key === peerKey) {
+      action(peer);
+    }
+  }
+
+  private openRemoteFilesFromExpandedPeer(peer: PeerSummary): void {
+    if (!this.appShellReady) {
+      return;
+    }
+    const requestId: number = Math.max(Date.now(), this.remoteFilesNavigationRequestId + 1,
+      this.taildriveTargetRequestId + 1);
+    this.remoteFilesNavigationRequestId = requestId;
+    this.taildriveTargetMachineName = peer.name;
+    this.taildriveTargetRequestId = requestId;
+    this.navigateToTab(2);
+  }
+
+  private preferredSheetType(): SheetType {
+    return ResponsiveLayout.preferCenteredSheet(this.layoutWidth) ? SheetType.CENTER : SheetType.BOTTOM;
+  }
+
+  private handleTabShortcut(visibleIndex: number): void {
+    if (!this.appShellReady || this.isSecurityCoverActive()) {
+      return;
+    }
+    const target: NavigationTabId | undefined = this.navigationTabAt(visibleIndex);
+    if (target !== undefined) {
+      this.navigateToNavigationTab(target, false);
+    }
+  }
+
+  private handleKeyboardRefreshShortcut(): void {
+    if (!this.appShellReady || this.isSecurityCoverActive()) {
+      return;
+    }
+    if (this.activeNavigationId === 'home') {
+      this.refreshPeerSnapshot(false);
+      this.refreshBackendStatus();
+      this.refreshHomeLatency();
+      if (this.isExpandedLayout()) {
+        const selected: PeerSummary | undefined = this.expandedSelectedPeer();
+        if (selected !== undefined && this.isConnected() && this.peerEffectivelyOnline(selected) &&
+          selected.addresses.length > 0) {
+          this.refreshPeerServices(selected, true);
+        }
+      }
+      return;
+    }
+    if (this.activeNavigationId === 'transfer') {
+      this.refreshTaildropSnapshot(this.isConnected());
+      this.refreshTransferProtocolStatus(true);
+      return;
+    }
+    if (this.activeNavigationId === 'files') {
+      AppStorage.setOrCreate('taildriveRefreshRequest', Date.now());
+      return;
+    }
+    if (this.activeNavigationId === 'settings') {
+      this.refreshCacheSize(true);
+    }
+  }
+
+  private handleSettingsShortcut(): void {
+    if (!this.appShellReady || this.isSecurityCoverActive()) {
+      return;
+    }
+    this.navigateToNavigationTab('settings', false);
+    if (this.isSettingsTwoColumnLayout()) {
+      this.scheduleLifecycleTask(() => this.ensureTwoColumnSettingsSelection(), 16);
     }
   }
 
@@ -3866,8 +4006,16 @@ export struct BridgeStatus {
     return this.pageMargin() + 8;
   }
 
+  private expandedTitleMargin(): number {
+    return ResponsiveLayout.centeredContentInset(
+      ResponsiveLayout.contentPaneWidth(this.layoutWidth, this.layoutHeight),
+      ResponsiveLayout.EXPANDED_CONTENT_MAX_WIDTH,
+      this.contentMargin()
+    );
+  }
+
   private pageBottomInset(): number {
-    return 90 + this.navigationBottomMargin;
+    return ResponsiveLayout.pageBottomInset(this.layoutWidth, this.layoutHeight, this.navigationBottomMargin);
   }
 
   private groupBackground(): ResourceColor {
@@ -5208,6 +5356,7 @@ export struct BridgeStatus {
   @Builder
   private LegacyConnectedHeader() {
     LegacyConnectedHomeHeader({
+      wideLayout: ResponsiveLayout.useWideHomeHeader(this.layoutWidth),
       connectionPanel: (): void => { this.ConnectionPanel(); },
       exitNodePanel: (): void => { this.ExitNodePanel(); }
     })
@@ -5237,6 +5386,7 @@ export struct BridgeStatus {
   @Builder
   private CompactHomeHeader(connected: boolean) {
     CompactConnectedHomeHeader({
+      wideLayout: ResponsiveLayout.useWideHomeHeader(this.layoutWidth),
       connected: connected,
       glowLevel: this.glowLevel,
       statusTitle: this.connectionTitle(),
@@ -5992,8 +6142,11 @@ export struct BridgeStatus {
     .width('100%')
     .constraintSize({ minHeight: 64 })
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .backgroundColor(this.groupBackground())
+    .backgroundColor(this.hoveredLocalDevice ? $r('app.color.surface_hover') : this.groupBackground())
     .borderRadius(UiTokens.CARD_RADIUS)
+    .onHover((isHover: boolean) => {
+      this.hoveredLocalDevice = isHover;
+    })
     .onClick(() => this.openConnectionDetails())
   }
 
@@ -6031,6 +6184,46 @@ export struct BridgeStatus {
     .backgroundColor(Color.Transparent)
     .enabled(enabled)
     .onClick(action)
+  }
+
+  private expandedSelectedPeerList(): PeerSummary[] {
+    const peer: PeerSummary | undefined = this.expandedSelectedPeer();
+    return peer === undefined ? [] : [peer];
+  }
+
+  @Builder
+  private PeerContextMenu(peer: PeerSummary) {
+    Menu() {
+      if (this.primaryTailscaleAddress(peer.addresses).length > 0) {
+        MenuItem({ content: $r('app.string.peer_copy_ip') })
+          .onClick(() => this.copyDeviceValue(this.primaryTailscaleAddress(peer.addresses),
+            $r('app.string.peer_ip_copied')))
+      }
+      if (this.deviceDetailMagicDnsName(peer.key).length > 0) {
+        MenuItem({ content: $r('app.string.peer_copy_dns') })
+          .onClick(() => this.copyDeviceValue(this.deviceDetailMagicDnsName(peer.key),
+            $r('app.string.peer_dns_copied')))
+      }
+      if (this.isConnected()) {
+        MenuItem({ content: $r('app.string.peer_action_send_files') })
+          .onClick(() => this.openFileTransferFromDevice(peer))
+        MenuItem({ content: $r('app.string.peer_action_browse_files') })
+          .onClick(() => this.openRemoteFilesFromExpandedPeer(peer))
+      }
+      if (this.isConnected() && this.peerEffectivelyOnline(peer) && peer.addresses.length > 0) {
+        MenuItem({ content: $r('app.string.peer_action_refresh_services') })
+          .onClick(() => this.refreshPeerServices(peer, true))
+      }
+      if (!this.isExpandedLayout()) {
+        MenuItem({ content: $r('app.string.peer_action_view_details') })
+          .onClick(() => this.openHomePeerDetails(peer))
+      } else if (this.primaryTailscaleAddress(peer.addresses).length === 0 &&
+        this.deviceDetailMagicDnsName(peer.key).length === 0 && !this.isConnected()) {
+        MenuItem({ content: $r('app.string.peer_action_view_details') })
+          .onClick(() => this.selectExpandedPeer(peer))
+      }
+    }
+    .width(240)
   }
 
   @Builder
@@ -6095,10 +6288,25 @@ export struct BridgeStatus {
     .width('100%')
     .constraintSize({ minHeight: 64 })
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-    .backgroundColor(this.groupBackground())
+    .backgroundColor(this.isExpandedLayout() && this.expandedSelectedPeer()?.key === peer.key ?
+      $r('app.color.surface_selected_subtle') :
+      (this.hoveredPeerKey === peer.key ? $r('app.color.surface_hover') : this.groupBackground()))
     .borderRadius(UiTokens.CARD_RADIUS)
     .id('home-peer-' + this.nodeNameSlug(peer.key))
-    .onClick(() => this.openHomePeerDetails(peer))
+    .onHover((isHover: boolean) => {
+      this.hoveredPeerKey = isHover ? peer.key : (this.hoveredPeerKey === peer.key ? '' : this.hoveredPeerKey);
+    })
+    .bindContextMenu(this.PeerContextMenu(peer), ResponseType.RightClick, {
+      borderRadius: 20,
+      systemMaterial: LightAppearance.menu(this.glowLevel)
+    })
+    .onClick(() => {
+      if (this.isExpandedLayout()) {
+        this.selectExpandedPeer(peer);
+      } else {
+        this.openHomePeerDetails(peer);
+      }
+    })
   }
 
   @Builder
@@ -6238,17 +6446,8 @@ export struct BridgeStatus {
   }
 
   @Builder
-  private DevicesPanel() {
+  private DeviceDirectoryGroups() {
     Column({ space: 8 }) {
-      this.SectionHeader($r('app.string.devices_title'),
-        $r('app.string.devices_count', this.homeOnlinePeers().length + (this.isConnected() ? 1 : 0),
-          this.homePeers().length + 1))
-      Text('')
-        .id('peer-summary')
-        .height(1)
-        .fontSize(1)
-        .accessibilityLevel('no')
-
       this.DeviceGroupLabel($r('app.string.device_group_local'))
       this.LocalDeviceRow()
 
@@ -6270,6 +6469,172 @@ export struct BridgeStatus {
           }, (peer: PeerSummary) => peer.key)
         }
         .width('100%')
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private ExpandedPeerDetailPane() {
+    Column({ space: 12 }) {
+      if (this.expandedSelectedPeerList().length === 0) {
+        Column({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.info_circle'))
+            .fontSize(36)
+            .fontColor([$r('sys.color.icon_secondary')])
+          Text($r('app.string.peer_detail_select_prompt'))
+            .fontSize(UiTokens.BODY_SIZE)
+            .fontColor($r('sys.color.font_secondary'))
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding(32)
+        .justifyContent(FlexAlign.Center)
+      } else {
+        ForEach(this.expandedSelectedPeerList(), (peer: PeerSummary) => {
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Image(this.peerDeviceIcon(peer.deviceType))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Contain)
+                .fillColor($r('sys.color.icon_primary'))
+              Row()
+                .width(8)
+                .height(8)
+                .borderRadius(4)
+                .border({ width: 2, color: this.groupBackground() })
+                .backgroundColor(this.peerEffectivelyOnline(peer) ? $r('app.color.status_success') :
+                  $r('app.color.status_offline'))
+                .position({ x: 29, y: 29 })
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(12)
+            .backgroundColor(this.secondaryBackground())
+
+            Column({ space: 3 }) {
+              Text(this.peerDisplayName(peer.name))
+                .fontSize(20)
+                .fontWeight(FontWeight.Bold)
+                .fontColor($r('sys.color.font_primary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Row({ space: 7 }) {
+                Text(this.peerDeviceDescription(peer))
+                  .fontSize(13)
+                  .fontColor($r('sys.color.font_secondary'))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(this.peerEffectivelyOnline(peer) ? $r('app.string.peer_online') :
+                  $r('app.string.peer_offline'))
+                  .fontSize(13)
+                  .fontColor(this.peerEffectivelyOnline(peer) ? $r('app.color.status_success') :
+                    $r('app.color.status_offline'))
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING, top: 14, bottom: 4 })
+
+          Column() {
+            DeviceDetailSheet({
+              embedded: true,
+              online: this.peerEffectivelyOnline(peer),
+              meshConnected: this.isConnected(),
+              path: this.streamingState(peer.key).path,
+              tailscaleAddress: this.primaryTailscaleAddress(peer.addresses),
+              magicDnsName: this.deviceDetailMagicDnsName(peer.key),
+              exitNodeCapable: peer.exitNode === true,
+              servicesChecking: this.streamingState(peer.key).checking || this.mediaState(peer.key).checking,
+              glowLevel: this.glowLevel,
+              showSunshine: this.isSunshineCandidate(peer),
+              sunshineState: this.streamingState(peer.key).sunshine.state,
+              sunshineAvailable: this.streamingState(peer.key).sunshine.state === 'available',
+              sunshineLaunching: this.streamingState(peer.key).launching,
+              mediaServiceCount: this.mediaState(peer.key).result.services.length,
+              mediaProbeState: this.mediaState(peer.key).result.state,
+              setupHelpEnabled: this.canOpenContextGuide(),
+              mediaServiceNames: this.mediaServiceNames(peer.key),
+              mediaLaunching: this.mediaState(peer.key).launching,
+              serviceRefreshVisible: this.streamingState(peer.key).checking || this.mediaState(peer.key).checking,
+              localSendState: this.localSendStatusForPeer(peer.key)?.state ?? 'unknown',
+              localSendRefreshing: this.transferProtocolRefreshing,
+              localSendAvailable: this.localSendAvailableForPeer(peer),
+              taildropAvailable: this.taildropTargetAvailableForPeer(peer),
+              taildropOnline: this.taildropTargetOnlineForPeer(peer),
+              taildropReady: this.taildropTargetReadyForPeer(peer),
+              remoteFilesEnabled: this.isConnected(),
+              onRefresh: async (): Promise<void> => {
+                this.withExpandedPeer(peer.key, (current: PeerSummary): void => {
+                  this.refreshPeerServices(current, true);
+                });
+              },
+              onOpenStream: (): void => this.withExpandedPeer(peer.key,
+                (current: PeerSummary): void => this.launchRemoteStream(current)),
+              onOpenMedia: (): void => this.withExpandedPeer(peer.key,
+                (current: PeerSummary): void => this.openMediaMethodForPeer(current)),
+              onOpenFileTransfer: (): void => this.withExpandedPeer(peer.key,
+                (current: PeerSummary): void => this.openFileTransferFromDevice(current)),
+              onOpenRemoteFiles: (): void => this.withExpandedPeer(peer.key,
+                (current: PeerSummary): void => this.openRemoteFilesFromExpandedPeer(current)),
+              onCopyIp: (): void => this.withExpandedPeer(peer.key, (current: PeerSummary): void => {
+                const address: string = this.primaryTailscaleAddress(current.addresses);
+                if (address.length > 0) {
+                  this.copyDeviceValue(address, $r('app.string.peer_ip_copied'));
+                }
+              }),
+              onCopyDns: (): void => this.copyDeviceValue(this.deviceDetailMagicDnsName(peer.key),
+                $r('app.string.peer_dns_copied'))
+            })
+          }
+          .width('100%')
+        }, (peer: PeerSummary) => this.deviceDetailRenderKey(peer))
+      }
+    }
+    .width('100%')
+    .backgroundColor(this.groupBackground())
+    .borderRadius(UiTokens.CARD_RADIUS)
+    .clip(true)
+    .id('home-expanded-peer-detail')
+  }
+
+  @Builder
+  private DevicesPanel() {
+    Column({ space: 8 }) {
+      this.SectionHeader($r('app.string.devices_title'),
+        $r('app.string.devices_count', this.homeOnlinePeers().length + (this.isConnected() ? 1 : 0),
+          this.homePeers().length + 1))
+      Text('')
+        .id('peer-summary')
+        .height(1)
+        .fontSize(1)
+        .accessibilityLevel('no')
+
+      if (this.isExpandedLayout() && this.homePeers().length > 0) {
+        Row({ space: 16 }) {
+          Column() {
+            this.DeviceDirectoryGroups()
+          }
+          .width(ResponsiveLayout.MASTER_PANEL_WIDTH)
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            this.ExpandedPeerDetailPane()
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
+      } else {
+        this.DeviceDirectoryGroups()
       }
     }
     .width('100%')
@@ -6629,9 +6994,24 @@ export struct BridgeStatus {
       busy: !this.canOpenContextGuide() });
   }
 
+  private ensureTwoColumnSettingsSelection(): void {
+    if (!this.appShellReady || this.activeNavigationId !== 'settings' ||
+      !this.isSettingsTwoColumnLayout() || this.settingsPathStack.size() > 0) {
+      return;
+    }
+    const defaultPage: string = ResponsiveLayout.DEFAULT_TWO_COLUMN_SETTINGS_PAGE;
+    this.activeSettingsDetailPage = defaultPage;
+    this.settingsDetailActive = true;
+    this.settingsPathStack.pushPath({ name: defaultPage }, false);
+  }
+
   private openSettingsDetail(pageName: string): void {
     const now: number = Date.now();
     if (pageName.length === 0 || now < this.settingsNavigationLockUntilMs) {
+      return;
+    }
+    const twoColumn: boolean = this.isSettingsTwoColumnLayout();
+    if (twoColumn && this.activeSettingsDetailPage === pageName && this.settingsPathStack.size() > 0) {
       return;
     }
     if (pageName === 'storage') {
@@ -6642,8 +7022,13 @@ export struct BridgeStatus {
       this.refreshCacheSize(false);
     }
     this.settingsNavigationLockUntilMs = now + MotionTokens.PAGE;
+    this.activeSettingsDetailPage = pageName;
     this.settingsDetailActive = true;
-    this.settingsPathStack.pushPath({ name: pageName }, true);
+    if (twoColumn && this.settingsPathStack.size() > 0) {
+      this.settingsPathStack.replacePath({ name: pageName }, false);
+    } else {
+      this.settingsPathStack.pushPath({ name: pageName }, !twoColumn);
+    }
   }
 
   private settingsStorageTotalBytes(): number {
@@ -8365,7 +8750,7 @@ export struct BridgeStatus {
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
     .scrollBarWidth(4)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -8566,10 +8951,15 @@ export struct BridgeStatus {
     .id('taildrop-target-' + target.key)
     .width('100%')
     .overlay(this.TransferTargetFocusOverlay(target.key), { align: Alignment.Center })
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.hoveredTransferKey === 'target:' + target.key ?
+      $r('app.color.surface_hover') : Color.Transparent)
     .borderRadius(UiTokens.CARD_RADIUS)
     .opacity((this.taildropTargetReady(target) || this.localSendAvailableForTarget(target)) ? 1 : 0.52)
     .animation({ duration: MotionTokens.EXPAND, curve: MotionTokens.curve() })
+    .onHover((isHover: boolean) => {
+      const hoverKey: string = 'target:' + target.key;
+      this.hoveredTransferKey = isHover ? hoverKey : (this.hoveredTransferKey === hoverKey ? '' : this.hoveredTransferKey);
+    })
   }
 
   @Builder
@@ -8699,10 +9089,15 @@ export struct BridgeStatus {
     .id('file-transfer-target-' + peer.key)
     .width('100%')
     .overlay(this.TransferTargetFocusOverlay(peer.key), { align: Alignment.Center })
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.hoveredTransferKey === 'localsend:' + peer.key ?
+      $r('app.color.surface_hover') : Color.Transparent)
     .borderRadius(UiTokens.CARD_RADIUS)
     .opacity(this.localSendAvailableForPeer(peer) ? 1 : 0.52)
     .animation({ duration: MotionTokens.EXPAND, curve: MotionTokens.curve() })
+    .onHover((isHover: boolean) => {
+      const hoverKey: string = 'localsend:' + peer.key;
+      this.hoveredTransferKey = isHover ? hoverKey : (this.hoveredTransferKey === hoverKey ? '' : this.hoveredTransferKey);
+    })
   }
 
   @Builder
@@ -8842,8 +9237,13 @@ export struct BridgeStatus {
     .width('100%')
     .padding({ left: 12, right: 12, top: 8, bottom: 8 })
     .overlay(this.TransferTargetFocusOverlay(peer.key), { align: Alignment.Center })
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.hoveredTransferKey === 'remote:' + peer.key ?
+      $r('app.color.surface_hover') : Color.Transparent)
     .borderRadius(12)
+    .onHover((isHover: boolean) => {
+      const hoverKey: string = 'remote:' + peer.key;
+      this.hoveredTransferKey = isHover ? hoverKey : (this.hoveredTransferKey === hoverKey ? '' : this.hoveredTransferKey);
+    })
   }
 
   @Builder
@@ -9270,7 +9670,14 @@ export struct BridgeStatus {
     .width('100%')
     .constraintSize({ minHeight: 66 })
     .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+    .borderRadius(12)
+    .backgroundColor(this.hoveredTransferKey === `inbox:${file.name}:${file.receivedAtMs}` ?
+      $r('app.color.surface_hover') : Color.Transparent)
     .opacity(this.taildropSendActive() && !this.taildropReceiveMatches(file) ? 0.62 : 1)
+    .onHover((isHover: boolean) => {
+      const hoverKey: string = `inbox:${file.name}:${file.receivedAtMs}`;
+      this.hoveredTransferKey = isHover ? hoverKey : (this.hoveredTransferKey === hoverKey ? '' : this.hoveredTransferKey);
+    })
   }
 
   @Builder
@@ -9362,6 +9769,13 @@ export struct BridgeStatus {
     .width('100%')
     .constraintSize({ minHeight: 66 })
     .padding({ left: 12, right: 12, top: 7, bottom: 7 })
+    .borderRadius(12)
+    .backgroundColor(this.hoveredTransferKey === `history:${record.direction}:${record.requestId}` ?
+      $r('app.color.surface_hover') : Color.Transparent)
+    .onHover((isHover: boolean) => {
+      const hoverKey: string = `history:${record.direction}:${record.requestId}`;
+      this.hoveredTransferKey = isHover ? hoverKey : (this.hoveredTransferKey === hoverKey ? '' : this.hoveredTransferKey);
+    })
     .onClick(() => this.retryTaildropSend(record))
   }
 
@@ -9604,7 +10018,7 @@ export struct BridgeStatus {
       Column({ space: 8 }) {
         Row() {
           Text($r('app.string.transfer_inbox_title'))
-            .fontSize(15)
+            .fontSize(this.isTransferSplitLayout() ? UiTokens.SECTION_TITLE_SIZE : 15)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
           Blank()
@@ -9619,6 +10033,7 @@ export struct BridgeStatus {
             })
         }
         .width('100%')
+        .constraintSize({ minHeight: this.isTransferSplitLayout() ? 50 : 0 })
         .padding({ left: 4, right: 4, top: 8, bottom: 2 })
         .alignItems(VerticalAlign.Center)
         if (this.taildropWaitingFiles.length > 0) {
@@ -9760,7 +10175,7 @@ export struct BridgeStatus {
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
     .scrollBarWidth(4)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -9773,6 +10188,7 @@ export struct BridgeStatus {
         // keeps inactive pages alive across the VPN startup transition.
         connected: this.vpnStatus.includes('state=Running'),
         standalone: true,
+        wideNavigation: this.isWideNavigation(),
         bottomInset: this.pageBottomInset(),
         contentScroller: this.filesScroller,
         onShowFeatureGuide: (section: string) => this.openContextGuide(section),
@@ -9793,7 +10209,6 @@ export struct BridgeStatus {
     }
     .width('100%')
     .height('100%')
-    .constraintSize({ maxWidth: ResponsiveLayout.EXPANDED_CONTENT_MAX_WIDTH })
     .alignItems(HorizontalAlign.Center)
     .backgroundColor(this.pageCanvasBackground())
   }
@@ -9891,8 +10306,18 @@ export struct BridgeStatus {
     .height(64)
     .padding(0)
     .borderRadius(10)
-    .backgroundColor($$.rowId === 'settings-background-running-entry' && this.backgroundRunningHighlighted ?
-      $r('app.color.background_running_highlight') : Color.Transparent)
+    .backgroundColor(
+      $$.rowId === 'settings-background-running-entry' && this.backgroundRunningHighlighted ?
+        $r('app.color.background_running_highlight') :
+        (this.isSettingsTwoColumnLayout() && $$.pageName !== undefined &&
+          this.activeSettingsDetailPage === $$.pageName ?
+          $r('app.color.surface_selected_subtle') :
+          (this.hoveredSettingsRowId === $$.rowId ? $r('app.color.surface_hover') : Color.Transparent))
+    )
+    .onHover((isHover: boolean) => {
+      this.hoveredSettingsRowId = isHover ? $$.rowId :
+        (this.hoveredSettingsRowId === $$.rowId ? '' : this.hoveredSettingsRowId);
+    })
     .onClick($$.action)
   }
 
@@ -9969,36 +10394,42 @@ export struct BridgeStatus {
             title: $r('app.string.settings_network_connection_title'),
             summary: this.selectedExitNodeLabel(),
             rowId: 'settings-network-entry',
+            pageName: 'network',
             action: () => this.openSettingsDetail('network') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.clock'),
             title: $r('app.string.background_running_title'),
             summary: $r('app.string.background_running_summary'),
             rowId: 'settings-background-running-entry',
+            pageName: 'background-running',
             action: () => this.openSettingsDetail('background-running') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.picture'),
             title: $r('app.string.settings_appearance_navigation_title'),
             summary: '',
             rowId: 'settings-appearance-entry',
+            pageName: 'appearance',
             action: () => this.openSettingsDetail('appearance') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.archivebox'),
             title: $r('app.string.settings_storage_cache_title'),
             summary: this.storageSummaryLabel(),
             rowId: 'settings-storage-entry',
+            pageName: 'storage',
             action: () => this.openSettingsDetail('storage') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.lock'),
             title: $r('app.string.settings_security_title'),
             summary: '',
             rowId: 'settings-security-entry',
+            pageName: 'security',
             action: () => this.openSettingsDetail('security') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.info_circle'),
             title: $r('app.string.settings_about_help_title'),
             summary: this.appVersion,
             rowId: 'settings-about-entry',
+            pageName: 'about',
             action: () => this.openSettingsDetail('about') })
         }
         .id('settings-category-list')
@@ -10011,8 +10442,9 @@ export struct BridgeStatus {
         Column({ space: 0 }) {
           this.SettingsCategoryRow({ icon: $r('sys.symbol.doc'),
             title: $r('app.string.feature_guide_title'),
-            summary: '',
+            summary: $r('app.string.feature_guide_summary'),
             rowId: 'settings-feature-guide-entry',
+            pageName: 'feature-guide',
             action: () => this.openSettingsDetail('feature-guide') })
         }
         .width('100%')
@@ -10036,7 +10468,12 @@ export struct BridgeStatus {
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
     .scrollBarWidth(4)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
+    .onAppear(() => {
+      if (this.isSettingsTwoColumnLayout()) {
+        this.scheduleLifecycleTask(() => this.ensureTwoColumnSettingsSelection(), 16);
+      }
+    })
     .id('settings-root-scroll')
   }
 
@@ -10061,7 +10498,7 @@ export struct BridgeStatus {
       .backgroundColor(this.settingsDetailCanvasBackground())
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(BarState.Auto)
-      .align(Alignment.TopStart)
+      .align(Alignment.Top)
   }
 
   @Builder
@@ -10090,7 +10527,7 @@ export struct BridgeStatus {
     .backgroundColor(this.settingsDetailCanvasBackground())
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -10122,7 +10559,7 @@ export struct BridgeStatus {
     .backgroundColor(this.settingsDetailCanvasBackground())
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -10142,7 +10579,7 @@ export struct BridgeStatus {
     .backgroundColor(this.settingsDetailCanvasBackground())
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -10163,7 +10600,7 @@ export struct BridgeStatus {
     .backgroundColor(this.settingsDetailCanvasBackground())
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   @Builder
@@ -10186,7 +10623,7 @@ export struct BridgeStatus {
     .backgroundColor(this.settingsDetailCanvasBackground())
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
   }
 
   private settingsDetailTitleBar(title: ResourceStr): HdsNavigationTitleBarOptions {
@@ -10255,9 +10692,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'account';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'account') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'network') {
       HdsNavDestination() { this.SettingsNetworkDetailContent() }
@@ -10268,9 +10709,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'network';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'network') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'background-running') {
       HdsNavDestination() { this.SettingsBackgroundRunningDetailContent() }
@@ -10281,9 +10726,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'background-running';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'background-running') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'appearance') {
       HdsNavDestination() { this.SettingsAppearanceDetailContent() }
@@ -10294,9 +10743,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'appearance';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'appearance') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'storage') {
       HdsNavDestination() { this.SettingsStorageDetailContent() }
@@ -10307,6 +10760,7 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'storage';
           this.storageRingPageShown = true;
           this.startStorageRingAnimation();
         })
@@ -10315,6 +10769,9 @@ export struct BridgeStatus {
           this.storageRingAnimationStarted = false;
           this.storageRingGeneration++;
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'storage') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'security') {
       HdsNavDestination() { this.SettingsSecurityDetailContent() }
@@ -10325,9 +10782,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'security';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'security') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'feature-guide') {
       HdsNavDestination() {
@@ -10344,9 +10805,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'feature-guide';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'feature-guide') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     } else if (name === 'about') {
       HdsNavDestination() { this.SettingsAboutDetailContent() }
@@ -10357,9 +10822,13 @@ export struct BridgeStatus {
         .backgroundColor(this.settingsDetailCanvasBackground())
         .onShown(() => {
           this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'about';
         })
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'about') {
+            this.activeSettingsDetailPage = '';
+          }
         })
     }
   }
@@ -10381,8 +10850,8 @@ export struct BridgeStatus {
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true,
       padding: {
-        start: LengthMetrics.vp(this.contentMargin()),
-        end: LengthMetrics.vp(this.contentMargin())
+        start: LengthMetrics.vp(this.expandedTitleMargin()),
+        end: LengthMetrics.vp(this.expandedTitleMargin())
       },
       style: {
         blurStrategy: LightAppearance.blurStrategy(this.glowLevel),
@@ -10495,7 +10964,8 @@ export struct BridgeStatus {
     .bindToScrollable([this.settingsScroller])
     .navDestination(this.SettingsDetailPageMap)
     .hideBackButton(true)
-    .mode(NavigationMode.Stack)
+    .mode(this.isSettingsTwoColumnLayout() ? NavigationMode.Auto : NavigationMode.Stack)
+    .navBarWidthRange({ minWidth: 300, maxWidth: 420 })
     .width('100%')
     .height('100%')
     .id('hds-navigation-settings')
@@ -10511,8 +10981,8 @@ export struct BridgeStatus {
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true,
       padding: {
-        start: LengthMetrics.vp(this.contentMargin()),
-        end: LengthMetrics.vp(this.contentMargin())
+        start: LengthMetrics.vp(this.expandedTitleMargin()),
+        end: LengthMetrics.vp(this.expandedTitleMargin())
       },
       style: {
         blurStrategy: LightAppearance.blurStrategy(this.glowLevel),
@@ -10941,75 +11411,40 @@ export struct BridgeStatus {
       index: this.currentTab,
       controller: this.tabsController
     }) {
-      TabContent() {
-        this.HomePage()
-      }
-      .tabBar(new BottomTabBarStyle($r('app.media.tab_home'), $r('app.string.tab_home'))
-        .id('tab-home')
-        .labelStyle({
-          unselectedColor: $r('sys.color.font_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        })
-        .iconStyle({
-          unselectedColor: $r('sys.color.icon_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        }))
-
-      TabContent() {
-        this.TransferPage()
-      }
-      .tabBar(new BottomTabBarStyle($r('app.media.tab_transfer'), $r('app.string.tab_transfer'))
-        .id('tab-transfer')
-        .labelStyle({
-          unselectedColor: $r('sys.color.font_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        })
-        .iconStyle({
-          unselectedColor: $r('sys.color.icon_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        }))
-
-      TabContent() {
-        this.FilesPage()
-      }
-      .tabBar(new BottomTabBarStyle($r('app.media.tab_files'), $r('app.string.tab_files'))
-        .id('tab-files')
-        .labelStyle({
-          unselectedColor: $r('sys.color.font_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        })
-        .iconStyle({
-          unselectedColor: $r('sys.color.icon_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        }))
-
-      TabContent() {
-        this.SettingsPage()
-      }
-      .tabBar(new BottomTabBarStyle($r('app.media.tab_settings'), $r('app.string.tab_settings'))
-        .id('tab-settings')
-        .labelStyle({
-          unselectedColor: $r('sys.color.font_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        })
-        .iconStyle({
-          unselectedColor: $r('sys.color.icon_secondary'),
-          selectedColor: $r('app.color.emphasize')
-        }))
+      ForEach(this.visibleNavigationTabs(), (id: NavigationTabId) => {
+        TabContent() {
+          this.NavigationPage(id)
+        }
+        .tabBar(new BottomTabBarStyle(this.navigationTabIcon(id), this.navigationTabLabel(id))
+          .id(`tab-${id}`)
+          .labelStyle({
+            unselectedColor: $r('sys.color.font_secondary'),
+            selectedColor: $r('app.color.emphasize')
+          })
+          .iconStyle({
+            unselectedColor: $r('sys.color.icon_secondary'),
+            selectedColor: $r('app.color.emphasize')
+          }))
+      }, (id: NavigationTabId) => id)
     }
     .vertical(true)
     .scrollable(false)
     .animationDuration(MotionTokens.PAGE)
     .barMode(BarMode.Fixed)
-    .barWidth(96)
+    .barWidth(ResponsiveLayout.SIDE_NAV_WIDTH)
     .barOverlap(false)
-    .barBackgroundColor($r('sys.color.comp_background_primary'))
+    .barBackgroundColor(this.appBackgroundActive() ? $r('app.color.side_nav_translucent') :
+      $r('sys.color.comp_background_primary'))
     .divider({ mode: DividerMode.NONE })
     .onTabBarClick((index: number) => {
       this.handleNavigationTabClick(index);
     })
+    .onSelected((index: number) => {
+      this.scheduleNavigationTabChange(index, false);
+    })
     .onChange((index: number) => {
       this.scheduleNavigationTabChange(index, true);
+      this.scheduleLifecycleTask(() => this.ensureTwoColumnSettingsSelection(), 16);
     })
     .width('100%')
     .height('100%')
@@ -11085,7 +11520,7 @@ export struct BridgeStatus {
     Stack() {
       Row().width(0).height(0).id('standalone-diagnostics-sheet-host')
         .bindSheet($$this.standaloneDiagnosticsVisible, this.StandaloneDiagnosticsContent(), {
-          detents: ['80%', SheetSize.LARGE], preferType: SheetType.BOTTOM, mode: SheetMode.OVERLAY,
+          detents: ['80%', SheetSize.LARGE], preferType: this.preferredSheetType(), mode: SheetMode.OVERLAY,
           dragBar: true, showClose: true, enableOutsideInteractive: false,
           systemMaterial: LightAppearance.sheet(this.glowLevel),
           title: { title: $r('app.string.standalone_diagnostics_title') },
@@ -11097,7 +11532,7 @@ export struct BridgeStatus {
         .id('update-changelog-sheet-host')
         .bindSheet($$this.updateChangelogVisible, this.UpdateChangelogContent(), {
           detents: ['80%'],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11114,7 +11549,7 @@ export struct BridgeStatus {
         .id('device-detail-sheet-host')
         .bindSheet($$this.deviceDetailVisible, this.DeviceDetailsContent(), {
           detents: ['76%', SheetSize.LARGE],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11133,7 +11568,7 @@ export struct BridgeStatus {
         .id('file-transfer-method-sheet-host')
         .bindSheet($$this.fileTransferMethodVisible, this.FileTransferMethodContent(), {
           detents: ['42%', SheetSize.MEDIUM],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11151,7 +11586,7 @@ export struct BridgeStatus {
         .id('media-method-sheet-host')
         .bindSheet($$this.mediaMethodVisible, this.MediaMethodContent(), {
           detents: ['42%', SheetSize.MEDIUM],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11169,7 +11604,7 @@ export struct BridgeStatus {
         .id('native-settings-sheet-host')
         .bindSheet($$this.nativeSettingsVisible, this.NativeSettingsSheetContent(), {
           detents: ['94%', SheetSize.LARGE],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11186,7 +11621,7 @@ export struct BridgeStatus {
         .id('connection-details-sheet-host')
         .bindSheet($$this.connectionDetailsVisible, this.ConnectionDetailsContent(), {
           detents: ['76%', SheetSize.LARGE],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -11237,18 +11672,42 @@ export struct BridgeStatus {
     .hitTestBehavior(HitTestMode.None)
   }
 
+  @Builder
+  private KeyboardShortcutsHost() {
+    if (!this.isSecurityCoverActive()) {
+      Row()
+        .width(0)
+        .height(0)
+        .focusable(false)
+        .accessibilityLevel('no')
+        .hitTestBehavior(HitTestMode.None)
+        .id('desktop-keyboard-shortcuts-host')
+        .keyboardShortcut('1', [ModifierKey.CTRL], () => this.handleTabShortcut(0))
+        .keyboardShortcut('2', [ModifierKey.CTRL], () => this.handleTabShortcut(1))
+        .keyboardShortcut('3', [ModifierKey.CTRL], () => this.handleTabShortcut(2))
+        .keyboardShortcut('4', [ModifierKey.CTRL], () => this.handleTabShortcut(3))
+        .keyboardShortcut(FunctionKey.F5, [], () => this.handleKeyboardRefreshShortcut())
+        .keyboardShortcut('r', [ModifierKey.CTRL], () => this.handleKeyboardRefreshShortcut())
+        .keyboardShortcut(',', [ModifierKey.CTRL], () => this.handleSettingsShortcut())
+    }
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       this.AppBackgroundLayer()
       Column() {
-        this.MobileTabs()
+        if (this.isWideNavigation()) {
+          this.WideTabs()
+        } else {
+          this.MobileTabs()
+        }
       }
       .width('100%')
-      .margin({ top: 2 })
       .height('100%')
       .transition(TransitionEffect.OPACITY.animation({
         duration: MotionTokens.FAST, curve: MotionTokens.curve()
       }))
+      this.KeyboardShortcutsHost()
       this.RootSheetHosts()
     }
     .width('100%')

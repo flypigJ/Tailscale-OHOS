@@ -4,14 +4,30 @@
  */
 @Component
 export struct LegacyConnectedHomeHeader {
+  @Prop wideLayout: boolean = false;
   @BuilderParam connectionPanel: () => void;
   @BuilderParam exitNodePanel: () => void;
 
   build() {
-    Column({ space: 12 }) {
-      this.connectionPanel()
-      this.exitNodePanel()
+    if (this.wideLayout) {
+      Row({ space: 16 }) {
+        Column() {
+          this.connectionPanel()
+        }
+        .layoutWeight(7)
+        Column() {
+          this.exitNodePanel()
+        }
+        .layoutWeight(5)
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
+    } else {
+      Column({ space: 12 }) {
+        this.connectionPanel()
+        this.exitNodePanel()
+      }
+      .width('100%')
     }
-    .width('100%')
   }
 }

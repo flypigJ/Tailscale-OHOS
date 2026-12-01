@@ -29,6 +29,13 @@
         "startWindowIcon": "$media:start_window_icon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
+        "supportWindowMode": [
+          "fullscreen",
+          "split",
+          "floating"
+        ],
+        "minWindowWidth": 360,
+        "minWindowHeight": 540,
         "backgroundModes": [
           "dataTransfer",
           "audioPlayback"

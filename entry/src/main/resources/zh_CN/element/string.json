@@ -3182,6 +3182,11 @@
     {"name": "hosplayer_import_link_copied_toast", "value": "HosPlayer 导入链接已复制"},
     {"name": "hosplayer_import_link_failed_toast", "value": "无法生成 HosPlayer 导入链接"},
     {"name": "update_changelog_timeline_code", "value": "内部版本 %d"},
-    {"name": "update_changelog_detail_code", "value": "内部版本号：%d"}
+    {"name": "update_changelog_detail_code", "value": "内部版本号：%d"},
+    {"name": "peer_action_view_details", "value": "查看设备详情"},
+    {"name": "peer_action_send_files", "value": "发送文件"},
+    {"name": "peer_action_browse_files", "value": "浏览远程文件"},
+    {"name": "peer_action_refresh_services", "value": "刷新服务状态"},
+    {"name": "peer_detail_select_prompt", "value": "从左侧列表选择一台设备以查看连接路径与服务状态。"}
   ]
 }

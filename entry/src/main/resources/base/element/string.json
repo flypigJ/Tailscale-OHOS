@@ -3182,6 +3182,11 @@
     {"name": "hosplayer_import_link_copied_toast", "value": "HosPlayer import link copied"},
     {"name": "hosplayer_import_link_failed_toast", "value": "Could not generate HosPlayer import link"},
     {"name": "update_changelog_timeline_code", "value": "Build %d"},
-    {"name": "update_changelog_detail_code", "value": "Version code: %d"}
+    {"name": "update_changelog_detail_code", "value": "Version code: %d"},
+    {"name": "peer_action_view_details", "value": "View device details"},
+    {"name": "peer_action_send_files", "value": "Send files"},
+    {"name": "peer_action_browse_files", "value": "Browse remote files"},
+    {"name": "peer_action_refresh_services", "value": "Refresh service status"},
+    {"name": "peer_detail_select_prompt", "value": "Select a device from the list to view connection paths and services."}
   ]
 }

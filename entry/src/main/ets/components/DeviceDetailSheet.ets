@@ -18,6 +18,7 @@ interface ServiceStatusRowData {
 @Component
 export struct DeviceDetailSheet {
   @Env(WritableEnvKey.FONT_SCALE) private detailFontScale: number;
+  @Prop embedded: boolean = false;
   @Prop online: boolean = false;
   @Prop meshConnected: boolean = false;
   @Prop path: PeerPathResult = { type: 'unknown', checkedAt: 0 };
@@ -433,67 +434,89 @@ export struct DeviceDetailSheet {
     .onClick(action)
   }
 
-  build() {
-    Scroll() {
-      Column({ space: UiTokens.GROUP_GAP }) {
-        Row() {
-          Text($r('app.string.device_detail_services_title'))
-            .fontSize(UiTokens.SECTION_TITLE_SIZE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('sys.color.font_primary'))
-            .layoutWeight(1)
-            .padding({ left: 4, top: 4, bottom: 0 })
-          Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
-            if (this.servicesRefreshing()) {
-              LoadingProgress()
-                .width(17)
-                .height(17)
-                .color($r('sys.color.icon_secondary'))
-            } else {
-              SymbolGlyph($r('sys.symbol.arrow_clockwise'))
-                .fontSize(17)
-                .fontColor([$r('sys.color.icon_secondary')])
-            }
+  @Builder
+  private DetailBody() {
+    Column({ space: UiTokens.GROUP_GAP }) {
+      Row() {
+        Text($r('app.string.device_detail_services_title'))
+          .fontSize(UiTokens.SECTION_TITLE_SIZE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+          .layoutWeight(1)
+          .padding({ left: 4, top: 4, bottom: 0 })
+        Button({ type: ButtonType.Circle, buttonStyle: ButtonStyleMode.TEXTUAL }) {
+          if (this.servicesRefreshing()) {
+            LoadingProgress()
+              .width(17)
+              .height(17)
+              .color($r('sys.color.icon_secondary'))
+          } else {
+            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+              .fontSize(17)
+              .fontColor([$r('sys.color.icon_secondary')])
           }
-          .width(44)
-          .height(44)
-          .enabled(this.meshConnected && this.online && !this.servicesRefreshing())
-          .opacity(this.meshConnected && this.online ? 1 : 0.45)
-          .accessibilityText($r('app.string.device_detail_refresh_services'))
-          .onClick(() => this.refreshServices())
         }
-        .width('100%')
-        .alignItems(VerticalAlign.Center)
+        .width(44)
+        .height(44)
+        .enabled(this.meshConnected && this.online && !this.servicesRefreshing())
+        .opacity(this.meshConnected && this.online ? 1 : 0.45)
+        .accessibilityText($r('app.string.device_detail_refresh_services'))
+        .onClick(() => this.refreshServices())
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-        Column({ space: 0 }) {
-          if (this.showSunshine) {
-            this.ServiceStatusRow({ title: 'Sunshine', label: this.sunshineLabel(), state: this.sunshineStatusState(),
-              helpSection: this.sunshineState === 'available' || this.sunshineState === 'unavailable' ? 'streaming' : '' })
-            Divider()
-              .color($r('sys.color.comp_divider'))
-              .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-          }
-          this.ServiceStatusRow({ title: $r('app.string.media_services_label'), label: this.mediaLabel(),
-            state: this.mediaStatusState(),
-            helpSection: this.mediaProbeState === 'available' || this.mediaProbeState === 'unavailable' ? 'media' : '' })
+      Column({ space: 0 }) {
+        if (this.showSunshine) {
+          this.ServiceStatusRow({ title: 'Sunshine', label: this.sunshineLabel(), state: this.sunshineStatusState(),
+            helpSection: this.sunshineState === 'available' || this.sunshineState === 'unavailable' ? 'streaming' : '' })
           Divider()
             .color($r('sys.color.comp_divider'))
             .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-          this.ServiceStatusRow({ title: 'Taildrop', label: this.taildropLabel(), state: this.taildropStatusState() })
-          Divider()
-            .color($r('sys.color.comp_divider'))
-            .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-          this.ServiceStatusRow({ title: 'LocalSend', label: this.localSendLabel(), state: this.localSendStatusState() })
-          Divider()
-            .color($r('sys.color.comp_divider'))
-            .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-          this.ServiceStatusRow({ title: 'Taildrive', label: this.taildriveLabel(), state: this.taildriveStatusState() })
+        }
+        this.ServiceStatusRow({ title: $r('app.string.media_services_label'), label: this.mediaLabel(),
+          state: this.mediaStatusState(),
+          helpSection: this.mediaProbeState === 'available' || this.mediaProbeState === 'unavailable' ? 'media' : '' })
+        Divider()
+          .color($r('sys.color.comp_divider'))
+          .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+        this.ServiceStatusRow({ title: 'Taildrop', label: this.taildropLabel(), state: this.taildropStatusState() })
+        Divider()
+          .color($r('sys.color.comp_divider'))
+          .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+        this.ServiceStatusRow({ title: 'LocalSend', label: this.localSendLabel(), state: this.localSendStatusState() })
+        Divider()
+          .color($r('sys.color.comp_divider'))
+          .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+        this.ServiceStatusRow({ title: 'Taildrive', label: this.taildriveLabel(), state: this.taildriveStatusState() })
 
-          if (this.hasServiceActions()) {
-            Divider()
-              .color($r('sys.color.comp_divider'))
-            Column({ space: 6 }) {
-              if (this.useLargeTextLayout()) {
+        if (this.hasServiceActions()) {
+          Divider()
+            .color($r('sys.color.comp_divider'))
+          Column({ space: 6 }) {
+            if (this.useLargeTextLayout()) {
+              if (this.sunshineAvailable) {
+                this.CompactAction($r('sys.symbol.rectangle_on_rectangle'),
+                  $r('app.string.device_detail_remote_desktop_title'), this.sunshineLaunching,
+                  this.onOpenStream)
+              }
+              if (this.mediaServiceCount > 0) {
+                this.CompactAction($r('sys.symbol.video'),
+                  $r('app.string.device_detail_media_title'), this.mediaLaunching,
+                  this.onOpenMedia)
+              }
+              if (this.hasFileTransferAction()) {
+                this.CompactAction($r('sys.symbol.doc'),
+                  $r('app.string.device_detail_transfer_title'), false,
+                  this.onOpenFileTransfer)
+              }
+              if (this.online && this.remoteFilesEnabled) {
+                this.CompactAction($r('sys.symbol.folder'),
+                  $r('app.string.device_detail_remote_files_title'), false,
+                  this.onOpenRemoteFiles)
+              }
+            } else {
+              Row({ space: 6 }) {
                 if (this.sunshineAvailable) {
                   this.CompactAction($r('sys.symbol.rectangle_on_rectangle'),
                     $r('app.string.device_detail_remote_desktop_title'), this.sunshineLaunching,
@@ -504,6 +527,10 @@ export struct DeviceDetailSheet {
                     $r('app.string.device_detail_media_title'), this.mediaLaunching,
                     this.onOpenMedia)
                 }
+              }
+              .width('100%')
+
+              Row({ space: 6 }) {
                 if (this.hasFileTransferAction()) {
                   this.CompactAction($r('sys.symbol.doc'),
                     $r('app.string.device_detail_transfer_title'), false,
@@ -514,94 +541,83 @@ export struct DeviceDetailSheet {
                     $r('app.string.device_detail_remote_files_title'), false,
                     this.onOpenRemoteFiles)
                 }
-              } else {
-                Row({ space: 6 }) {
-                  if (this.sunshineAvailable) {
-                    this.CompactAction($r('sys.symbol.rectangle_on_rectangle'),
-                      $r('app.string.device_detail_remote_desktop_title'), this.sunshineLaunching,
-                      this.onOpenStream)
-                  }
-                  if (this.mediaServiceCount > 0) {
-                    this.CompactAction($r('sys.symbol.video'),
-                      $r('app.string.device_detail_media_title'), this.mediaLaunching,
-                      this.onOpenMedia)
-                  }
-                }
-                .width('100%')
-
-                Row({ space: 6 }) {
-                  if (this.hasFileTransferAction()) {
-                    this.CompactAction($r('sys.symbol.doc'),
-                      $r('app.string.device_detail_transfer_title'), false,
-                      this.onOpenFileTransfer)
-                  }
-                  if (this.online && this.remoteFilesEnabled) {
-                    this.CompactAction($r('sys.symbol.folder'),
-                      $r('app.string.device_detail_remote_files_title'), false,
-                      this.onOpenRemoteFiles)
-                  }
-                }
-                .width('100%')
               }
+              .width('100%')
             }
-            .width('100%')
-            .padding(6)
           }
-        }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_primary'))
-        .borderRadius(UiTokens.CARD_RADIUS)
-        .clip(true)
-
-        this.SectionTitle($r('app.string.device_detail_network_title'))
-        Column({ space: 0 }) {
-          this.InfoRow($r('app.string.device_connection_path'), this.pathLabel(), false)
-          if (this.tailscaleAddress.length > 0) {
-            Divider()
-              .color($r('sys.color.comp_divider'))
-              .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-            this.CopyInfoRow($r('app.string.network_sheet_local_address'), this.tailscaleAddress,
-              this.onCopyIp)
-          }
-          if (this.magicDnsName.length > 0) {
-            Divider()
-              .color($r('sys.color.comp_divider'))
-              .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-            this.CopyInfoRow('MagicDNS', this.magicDnsName, this.onCopyDns,
-              'device-detail-copy-dns', $r('app.string.peer_copy_dns'))
-          }
-          if (this.exitNodeCapable) {
-            Divider()
-              .color($r('sys.color.comp_divider'))
-              .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-            this.InfoRow($r('app.string.exit_node_title'),
-              $r('app.string.device_detail_exit_node_available'), false)
-          }
-        }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_primary'))
-        .borderRadius(UiTokens.CARD_RADIUS)
-        .clip(true)
-
-        Blank()
           .width('100%')
-          .height(16)
+          .padding(6)
+        }
       }
       .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 4, bottom: 16 })
+      .backgroundColor(this.embedded ? $r('sys.color.comp_background_tertiary') :
+        $r('sys.color.comp_background_primary'))
+      .borderRadius(UiTokens.CARD_RADIUS)
+      .clip(true)
+
+      this.SectionTitle($r('app.string.device_detail_network_title'))
+      Column({ space: 0 }) {
+        this.InfoRow($r('app.string.device_connection_path'), this.pathLabel(), false)
+        if (this.tailscaleAddress.length > 0) {
+          Divider()
+            .color($r('sys.color.comp_divider'))
+            .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+          this.CopyInfoRow($r('app.string.network_sheet_local_address'), this.tailscaleAddress,
+            this.onCopyIp)
+        }
+        if (this.magicDnsName.length > 0) {
+          Divider()
+            .color($r('sys.color.comp_divider'))
+            .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+          this.CopyInfoRow('MagicDNS', this.magicDnsName, this.onCopyDns,
+            'device-detail-copy-dns', $r('app.string.peer_copy_dns'))
+        }
+        if (this.exitNodeCapable) {
+          Divider()
+            .color($r('sys.color.comp_divider'))
+            .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
+          this.InfoRow($r('app.string.exit_node_title'),
+            $r('app.string.device_detail_exit_node_available'), false)
+        }
+      }
+      .width('100%')
+      .backgroundColor(this.embedded ? $r('sys.color.comp_background_tertiary') :
+        $r('sys.color.comp_background_primary'))
+      .borderRadius(UiTokens.CARD_RADIUS)
+      .clip(true)
+
+      Blank()
+        .width('100%')
+        .height(this.embedded ? 4 : 16)
     }
     .width('100%')
-    .height('100%')
-    .edgeEffect(EdgeEffect.Spring)
-    .scrollBar(BarState.Off)
-    .nestedScroll({
-      // Keep the half-modal detent/title fixed while the detail page scrolls.
-      // The sheet can still take over once the content reaches its edge.
-      scrollForward: NestedScrollMode.SELF_FIRST,
-      scrollBackward: NestedScrollMode.SELF_FIRST
-    })
-    .align(Alignment.TopStart)
-    .backgroundColor(LightAppearance.supports() ? Color.Transparent : $r('sys.color.background_secondary'))
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 4,
+      bottom: this.embedded ? 12 : 16 })
+  }
+
+  build() {
+    if (this.embedded) {
+      Column() {
+        this.DetailBody()
+      }
+      .width('100%')
+    } else {
+      Scroll() {
+        this.DetailBody()
+      }
+      .width('100%')
+      .height('100%')
+      .edgeEffect(EdgeEffect.Spring)
+      .scrollBar(BarState.Off)
+      .nestedScroll({
+        // Keep the half-modal detent/title fixed while the detail page scrolls.
+        // The sheet can still take over once the content reaches its edge.
+        scrollForward: NestedScrollMode.SELF_FIRST,
+        scrollBackward: NestedScrollMode.SELF_FIRST
+      })
+      .align(Alignment.TopStart)
+      .backgroundColor(LightAppearance.supports() ? Color.Transparent : $r('sys.color.background_secondary'))
+    }
   }
 }

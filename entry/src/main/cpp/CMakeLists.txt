@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(NATIVERENDER_ROOT_PATH ${CMAKE_CURRENT_SOURCE_DIR})
 
 include_directories(${NATIVERENDER_ROOT_PATH})
+include_directories(${NATIVERENDER_ROOT_PATH}/../../../../native/go_bridge/dist/${OHOS_ARCH})
 include_directories(${NATIVERENDER_ROOT_PATH}/../../../../native/go_bridge/dist/arm64-v8a)
 
 add_library(tailscale_go SHARED IMPORTED)

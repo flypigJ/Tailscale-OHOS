@@ -51,21 +51,19 @@ export default class EntryAbility extends UIAbility {
       this.applyWindowOperation(() => mainWindow.setWindowPrivacyMode(true));
     }
     const darkMode: boolean = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
-    const shellPolicy = WindowEnvironment.shellWindowPolicy();
-    if (shellPolicy.edgeToEdge) {
-      this.applyWindowOperation(() => mainWindow.setWindowLayoutFullScreen(true));
-    }
+    const shellPolicy = WindowEnvironment.shellWindowPolicy(mainWindow);
+    this.applyWindowOperation(() => mainWindow.setWindowLayoutFullScreen(shellPolicy.edgeToEdge));
     if (shellPolicy.systemBarsVisible) {
       this.applyWindowOperation(() => mainWindow.setWindowSystemBarEnable(['status', 'navigation']));
+      // The freeform system title area remains system-owned and visible. HDS
+      // title bars own content safe-area avoidance inside the edge-to-edge shell.
+      this.applyWindowOperation(() => mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        navigationBarColor: '#00000000',
+        statusBarContentColor: darkMode ? '#FFFFFFFF' : '#FF000000',
+        navigationBarContentColor: darkMode ? '#FFFFFFFF' : '#FF000000'
+      }));
     }
-    // The freeform system title area remains system-owned and visible. HDS
-    // title bars own content safe-area avoidance inside the edge-to-edge shell.
-    this.applyWindowOperation(() => mainWindow.setWindowSystemBarProperties({
-      statusBarColor: '#00000000',
-      navigationBarColor: '#00000000',
-      statusBarContentColor: darkMode ? '#FFFFFFFF' : '#FF000000',
-      navigationBarContentColor: darkMode ? '#FFFFFFFF' : '#FF000000'
-    }));
   }
 
   private async applyWindowOperation(operation: () => Promise<void>): Promise<void> {
@@ -114,7 +112,8 @@ export default class EntryAbility extends UIAbility {
     }
     this.applyEdgeToEdge(this.context.config.colorMode);
     if (this.mainWindow !== undefined) {
-      this.windowEnvironment.attach(this.mainWindow, this.context.config);
+      this.windowEnvironment.attach(this.mainWindow, this.context.config,
+        () => this.applyEdgeToEdge(this.context.config.colorMode));
     }
     this.requestNotificationAuthorization(generation);
     try {

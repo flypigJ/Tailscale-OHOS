@@ -228,6 +228,18 @@
     {
       "name": "immersive_tint_idle",
       "value": "#3D5878F3"
+    },
+    {
+      "name": "surface_hover",
+      "value": "#1FFFFFFF"
+    },
+    {
+      "name": "surface_selected_subtle",
+      "value": "#2E4C8DFF"
+    },
+    {
+      "name": "side_nav_translucent",
+      "value": "#BF141821"
     }
   ]
 }

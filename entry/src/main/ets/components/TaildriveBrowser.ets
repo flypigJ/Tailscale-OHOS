@@ -61,6 +61,7 @@ import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from '../services/AppLifec
 import { DiagnosticEventStore } from '../services/DiagnosticEventStore';
 import { MotionTokens } from './MotionTokens';
 import { UiTokens } from './UiTokens';
+import { ResponsiveLayout } from './ResponsiveLayout';
 import { taildriveGuideNotice } from '../services/FeatureGuideEntryRules';
 import { LatestTaskPool } from '../services/LatestTaskPool';
 
@@ -155,6 +156,7 @@ class TaildriveListDataSource implements IDataSource {
 export struct TaildriveBrowser {
   @Prop @Watch('onConnectedChanged') connected: boolean = false;
   @Prop standalone: boolean = false;
+  @Prop wideNavigation: boolean = false;
   @Prop bottomInset: number = 0;
   @Prop titleBarPadding: number = 16;
   @Prop materialLevel: hdsMaterial.MaterialLevel = hdsMaterial.MaterialLevel.ADAPTIVE;
@@ -168,6 +170,9 @@ export struct TaildriveBrowser {
   @Prop @Watch('onTargetRequestChanged') targetRequestId: number = 0;
   @StorageLink('taildriveFilesTabActive') @Watch('onFilesTabActiveChanged') private filesTabActive: boolean = false;
   @StorageLink('taildriveBackRequest') @Watch('onBackRequestChanged') backRequest: number = 0;
+  @StorageLink('taildriveRefreshRequest') @Watch('onRefreshRequestChanged') private refreshRequest: number = 0;
+  @State private browserWidth: number = 0;
+  @State private hoveredEntryPath: string = '';
   @State @Watch('onPathChanged') private path: string = '/';
   @State private entries: TaildriveEntry[] = [];
   @State private loading: boolean = false;
@@ -664,6 +669,52 @@ export struct TaildriveBrowser {
 
   private async pullRefresh(): Promise<void> {
     await this.sessionController.pullRefresh();
+  }
+
+  private preferredSheetType(): SheetType {
+    return ResponsiveLayout.preferCenteredSheet(this.browserWidth) ? SheetType.CENTER : SheetType.BOTTOM;
+  }
+
+  private rightClickMenuOptions(): ContextMenuOptions {
+    const level: number = this.glowLevel;
+    return {
+      borderRadius: 22,
+      systemMaterial: LightAppearance.menu(level)
+    };
+  }
+
+  private canHandleKeyboardShortcuts(): boolean {
+    return this.standalone && this.filesTabActive && this.connected && !this.appLockActive;
+  }
+
+  private onRefreshRequestChanged(): void {
+    if (this.refreshRequest > 0 && this.canHandleKeyboardShortcuts() && !this.loading && !this.busy) {
+      this.pullRefresh();
+    }
+  }
+
+  private handleEscapeShortcut(): void {
+    if (!this.canHandleKeyboardShortcuts()) {
+      return;
+    }
+    if (this.selectionMode) {
+      this.exitSelectionMode();
+    } else if (this.searchVisible) {
+      this.setSearchVisible(false);
+    }
+  }
+
+  private handleSearchShortcut(): void {
+    if (this.canHandleKeyboardShortcuts()) {
+      this.setSearchVisible(true);
+    }
+  }
+
+  private handleNavigateUpShortcut(): void {
+    if (this.canHandleKeyboardShortcuts() && !this.loading && !this.busy &&
+      !this.selectionMode && this.path !== '/') {
+      this.goUp();
+    }
   }
 
   private async openEntry(entry: TaildriveEntry): Promise<void> {
@@ -3118,6 +3169,11 @@ export struct TaildriveBrowser {
         .margin({ left: 46 })
     }
     .width('100%')
+    .borderRadius(12)
+    .backgroundColor(this.hoveredEntryPath === entry.path ? $r('app.color.surface_hover') : Color.Transparent)
+    .onHover((isHover: boolean) => {
+      this.hoveredEntryPath = isHover ? entry.path : (this.hoveredEntryPath === entry.path ? '' : this.hoveredEntryPath);
+    })
     .bindContextMenu(this.EntryContextMenu(entry), ResponseType.LongPress, {
       preview: this.EntryContextPreview(entry),
       previewBorderRadius: 22,
@@ -3125,6 +3181,7 @@ export struct TaildriveBrowser {
       systemMaterial: LightAppearance.menu(this.glowLevel),
       onAppear: (): void => this.vibrateTouch(true)
     })
+    .bindContextMenu(this.EntryContextMenu(entry), ResponseType.RightClick, this.rightClickMenuOptions())
   }
 
   @Builder
@@ -3154,8 +3211,11 @@ export struct TaildriveBrowser {
     }
     .width('100%')
     .constraintSize({ minHeight: 82 })
-    .backgroundColor(Color.Transparent)
+    .backgroundColor(this.hoveredEntryPath === entry.path ? $r('app.color.surface_hover') : Color.Transparent)
     .borderRadius(10)
+    .onHover((isHover: boolean) => {
+      this.hoveredEntryPath = isHover ? entry.path : (this.hoveredEntryPath === entry.path ? '' : this.hoveredEntryPath);
+    })
     .onClick(() => this.openEntry(entry))
     .bindContextMenu(this.EntryContextMenu(entry), ResponseType.LongPress, {
       preview: this.EntryContextPreview(entry),
@@ -3164,6 +3224,7 @@ export struct TaildriveBrowser {
       systemMaterial: LightAppearance.menu(this.glowLevel),
       onAppear: (): void => this.vibrateTouch(true)
     })
+    .bindContextMenu(this.EntryContextMenu(entry), ResponseType.RightClick, this.rightClickMenuOptions())
     .id(`taildrive-entry-${entry.name}`)
   }
 
@@ -3188,7 +3249,7 @@ export struct TaildriveBrowser {
           .width('100%')
         } else {
           GridRow({
-            columns: { xs: 2, sm: 3, md: 4, lg: 5 },
+            columns: { xs: 2, sm: 4, md: 5, lg: 6 },
             gutter: { x: 12, y: 12 }
           }) {
             ForEach(group.entries, (entry: TaildriveEntry) => {
@@ -3363,7 +3424,7 @@ export struct TaildriveBrowser {
                 .padding({ left: 2, top: 6, bottom: 2 })
             }
             .columnStart(0)
-            .columnEnd(3)
+            .columnEnd(ResponsiveLayout.taildriveGridColumns(this.browserWidth) - 1)
           } else {
             GridItem() {
               this.FileGridCell(item.entry)
@@ -3371,7 +3432,7 @@ export struct TaildriveBrowser {
           }
         }, (item: TaildriveListItemModel) => item.key)
       }
-      .columnsTemplate('1fr 1fr 1fr 1fr')
+      .columnsTemplate(ResponsiveLayout.taildriveGridTemplate(this.browserWidth))
       .columnsGap(4)
       .rowsGap(4)
       .width('100%')
@@ -3615,7 +3676,7 @@ export struct TaildriveBrowser {
         .id('taildrive-editor-sheet-host')
         .bindSheet($$this.editorVisible, this.EditorSheet(), {
           height: '31%',
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           dragBar: true,
           showClose: true,
@@ -3631,7 +3692,7 @@ export struct TaildriveBrowser {
         .id('taildrive-details-sheet-host')
         .bindSheet($$this.detailsVisible, this.DetailsSheet(), {
           detents: ['66%', '86%'],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -3649,7 +3710,7 @@ export struct TaildriveBrowser {
         .id('taildrive-preview-download-sheet-host')
         .bindSheet($$this.previewDownloadVisible, this.PreviewDownloadSheet(), {
           height: '38%',
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           dragBar: true,
           showClose: true,
@@ -3665,7 +3726,7 @@ export struct TaildriveBrowser {
         .id('taildrive-move-sheet-host')
         .bindSheet($$this.moveVisible, this.MoveSheet(), {
           detents: ['62%', '82%'],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -3690,7 +3751,7 @@ export struct TaildriveBrowser {
         .id('taildrive-sort-sheet-host')
         .bindSheet($$this.sortSheetVisible, this.SortSheet(), {
           detents: ['58%', '72%'],
-          preferType: SheetType.BOTTOM,
+          preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
           dragBar: true,
@@ -3902,8 +3963,16 @@ export struct TaildriveBrowser {
     .width('100%')
     .height(40)
     .justifyContent(FlexAlign.Center)
-    .padding({ left: this.titleBarPadding, right: this.titleBarPadding, bottom: 4 })
+    .padding({ left: this.contentHorizontalInset(), right: this.contentHorizontalInset(), bottom: 4 })
     .id('taildrive-navigation-path-bar')
+  }
+
+  private contentHorizontalInset(): number {
+    return ResponsiveLayout.centeredContentInset(
+      this.browserWidth,
+      ResponsiveLayout.EXPANDED_CONTENT_MAX_WIDTH,
+      this.titleBarPadding
+    );
   }
 
   private isTransferBannerVisible(): boolean {
@@ -4338,6 +4407,10 @@ export struct TaildriveBrowser {
       .onClick(() => this.toggleViewMode())
     }
     .width(`calc(100% - ${TAILDRIVE_TOOLBAR_SIDE_MARGIN * 2}vp)`)
+    .constraintSize({
+      maxWidth: ResponsiveLayout.taildriveToolbarMaxWidth(this.browserWidth) > 0 ?
+        ResponsiveLayout.taildriveToolbarMaxWidth(this.browserWidth) : '100%'
+    })
     .height(TAILDRIVE_TOOLBAR_HEIGHT)
     .justifyContent(FlexAlign.SpaceBetween)
     .margin({
@@ -4389,6 +4462,10 @@ export struct TaildriveBrowser {
       })
     }
     .width(`calc(100% - ${TAILDRIVE_TOOLBAR_SIDE_MARGIN * 2}vp)`)
+    .constraintSize({
+      maxWidth: ResponsiveLayout.taildriveToolbarMaxWidth(this.browserWidth) > 0 ?
+        ResponsiveLayout.taildriveToolbarMaxWidth(this.browserWidth) : '100%'
+    })
     .height(TAILDRIVE_SELECTION_TOOLBAR_HEIGHT)
     .padding({ left: 4, right: 4 })
     .alignItems(VerticalAlign.Center)
@@ -4445,8 +4522,8 @@ export struct TaildriveBrowser {
       avoidLayoutSafeArea: true,
       enableComponentSafeArea: true,
       padding: {
-        start: LengthMetrics.vp(this.titleBarPadding),
-        end: LengthMetrics.vp(this.titleBarPadding)
+        start: LengthMetrics.vp(this.contentHorizontalInset()),
+        end: LengthMetrics.vp(this.contentHorizontalInset())
       },
       style: {
         blurStrategy: LightAppearance.blurStrategy(this.glowLevel),
@@ -4552,12 +4629,12 @@ export struct TaildriveBrowser {
         }
       }
     })
-    // Use the compact native title bar and leave extra space below the status bar.
+    // Use the compact native title bar and leave extra space below the status bar on phones.
     .titleMode(HdsNavigationTitleMode.MINI)
     .bindToScrollable([this.contentScroller])
     .hideBackButton(true)
     .mode(NavigationMode.Stack)
-    .padding({ top: 16 })
+    .padding({ top: this.wideNavigation ? 0 : 16 })
     .width('100%')
     .height('100%')
     .id('hds-navigation-files')
@@ -4620,7 +4697,7 @@ export struct TaildriveBrowser {
         }
         .width('100%')
         .height('100%')
-        .padding({ left: this.titleBarPadding, right: this.titleBarPadding })
+        .padding({ left: this.contentHorizontalInset(), right: this.contentHorizontalInset() })
       }
       .tabBar(this.FileToolbarHost)
     }
@@ -4722,10 +4799,23 @@ export struct TaildriveBrowser {
         if (this.folderDialogVisible) {
           this.FolderDialog()
         }
+        Row()
+          .width(0)
+          .height(0)
+          .focusable(false)
+          .accessibilityLevel('no')
+          .hitTestBehavior(HitTestMode.None)
+          .id('taildrive-keyboard-shortcuts-host')
+          .keyboardShortcut('f', [ModifierKey.CTRL], () => this.handleSearchShortcut())
+          .keyboardShortcut(FunctionKey.ESC, [], () => this.handleEscapeShortcut())
+          .keyboardShortcut(FunctionKey.DPAD_UP, [ModifierKey.ALT], () => this.handleNavigateUpShortcut())
         this.SheetHosts()
       }
       .width('100%')
       .height('100%')
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        this.browserWidth = Math.max(0, Number(newValue.width) || 0);
+      })
     } else {
       Column() {
         this.BrowserContent()
@@ -4734,6 +4824,9 @@ export struct TaildriveBrowser {
       .width('100%')
       .backgroundColor($r('app.color.surface_subtle'))
       .borderRadius(16)
+      .onAreaChange((_oldValue: Area, newValue: Area) => {
+        this.browserWidth = Math.max(0, Number(newValue.width) || 0);
+      })
     }
   }
 }

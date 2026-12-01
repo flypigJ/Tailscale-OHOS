@@ -60,6 +60,8 @@ export interface WindowEnvironmentObservation {
   customDensity: number;
   colorMode: number;
   direction: number;
+  freeWindowMode: boolean;
+  windowDecorHeight: number;
 }
 
 const EMPTY_RECT: WindowEnvironmentRect = { left: 0, top: 0, width: 0, height: 0 };
@@ -108,6 +110,8 @@ export class WindowEnvironment {
   private windowSizeListenerRegistered: boolean = false;
   private avoidAreaListenerRegistered: boolean = false;
   private densityListenerRegistered: boolean = false;
+  private freeWindowListenerRegistered: boolean = false;
+  private policyChangeCallback?: () => void;
   private observation: WindowEnvironmentObservation = {
     generation: 0,
     listenerCount: 0,
@@ -119,18 +123,39 @@ export class WindowEnvironment {
     defaultDensity: 0,
     customDensity: 0,
     colorMode: 0,
-    direction: 0
+    direction: 0,
+    freeWindowMode: false,
+    windowDecorHeight: 0
   };
 
-  static shellWindowPolicy(): ShellWindowPolicy {
+  static shellWindowPolicy(mainWindow?: window.Window): ShellWindowPolicy {
+    let freeWindow: boolean = false;
+    try {
+      if (mainWindow !== undefined && typeof mainWindow.isInFreeWindowMode === 'function') {
+        freeWindow = mainWindow.isInFreeWindowMode() === true;
+      }
+    } catch (_error) {
+      freeWindow = false;
+    }
     return {
-      edgeToEdge: true,
-      systemBarsVisible: true,
+      edgeToEdge: !freeWindow,
+      systemBarsVisible: !freeWindow,
       freeformTitleAreaVisible: true,
       contentSafeAreaOwner: WindowShellResponsibility.HDS_NAVIGATION_SAFE_AREA,
       titleAreaOwner: WindowShellResponsibility.SYSTEM_TITLE_AREA
     };
   }
+
+  private readonly onFreeWindowModeChange = (freeWindowMode: boolean): void => {
+    if (!this.active) {
+      return;
+    }
+    this.observation.freeWindowMode = freeWindowMode;
+    this.observation.windowDecorHeight = this.readWindowDecorHeight(this.mainWindow);
+    if (this.policyChangeCallback !== undefined) {
+      this.policyChangeCallback();
+    }
+  };
 
   private readonly onWindowSizeChange = (size: window.Size): void => {
     if (!this.active) {
@@ -163,8 +188,9 @@ export class WindowEnvironment {
     this.observation.density = densityInfo.density;
   };
 
-  attach(mainWindow: window.Window, configuration: Configuration): void {
+  attach(mainWindow: window.Window, configuration: Configuration, onPolicyChange?: () => void): void {
     if (this.active && this.mainWindow === mainWindow) {
+      this.policyChangeCallback = onPolicyChange;
       this.updateConfiguration(configuration);
       return;
     }
@@ -179,6 +205,7 @@ export class WindowEnvironment {
     }
     this.mainWindow = mainWindow;
     this.uiContext = uiContext;
+    this.policyChangeCallback = onPolicyChange;
     this.privacyModeApplied = undefined;
     this.active = true;
     this.generation += 1;
@@ -230,6 +257,7 @@ export class WindowEnvironment {
     this.active = false;
     this.mainWindow = undefined;
     this.uiContext = undefined;
+    this.policyChangeCallback = undefined;
     this.privacyModeApplied = undefined;
     if (registeredWindow !== undefined) {
       this.unregisterListeners(registeredWindow, registeredContext);
@@ -250,8 +278,22 @@ export class WindowEnvironment {
       defaultDensity: this.observation.defaultDensity,
       customDensity: this.observation.customDensity,
       colorMode: this.observation.colorMode,
-      direction: this.observation.direction
+      direction: this.observation.direction,
+      freeWindowMode: this.observation.freeWindowMode,
+      windowDecorHeight: this.observation.windowDecorHeight
     };
+  }
+
+  private readWindowDecorHeight(mainWindow?: window.Window): number {
+    try {
+      if (mainWindow !== undefined && typeof mainWindow.getWindowDecorHeight === 'function') {
+        const height: number = mainWindow.getWindowDecorHeight();
+        return Number.isFinite(height) && height > 0 ? height : 0;
+      }
+    } catch (_error) {
+      // Decor height is unavailable before window decoration or on non-freeform windows.
+    }
+    return 0;
   }
 
   private readInitialObservation(mainWindow: window.Window): void {
@@ -271,6 +313,13 @@ export class WindowEnvironment {
       hilog.warn(DOMAIN, TAG, 'WindowEnvironment initial observation unavailable. %{public}s',
         DiagnosticPrivacy.formatLogError(error as BusinessError));
     }
+    try {
+      this.observation.freeWindowMode = typeof mainWindow.isInFreeWindowMode === 'function' &&
+        mainWindow.isInFreeWindowMode() === true;
+    } catch (_error) {
+      this.observation.freeWindowMode = false;
+    }
+    this.observation.windowDecorHeight = this.readWindowDecorHeight(mainWindow);
   }
 
   private registerListeners(mainWindow: window.Window, uiContext: UIContext): void {
@@ -287,6 +336,13 @@ export class WindowEnvironment {
       hilog.warn(DOMAIN, TAG, 'WindowEnvironment listener registration unavailable. %{public}s',
         DiagnosticPrivacy.formatLogError(error as BusinessError));
       this.unregisterListeners(mainWindow, uiContext);
+      return;
+    }
+    try {
+      mainWindow.on('freeWindowModeChange', this.onFreeWindowModeChange);
+      this.freeWindowListenerRegistered = true;
+    } catch (_error) {
+      this.freeWindowListenerRegistered = false;
     }
   }
 
@@ -316,6 +372,14 @@ export class WindowEnvironment {
         this.logListenerCleanupError('densityUpdate', error as BusinessError);
       }
       this.densityListenerRegistered = false;
+    }
+    if (this.freeWindowListenerRegistered) {
+      try {
+        mainWindow.off('freeWindowModeChange', this.onFreeWindowModeChange);
+      } catch (error) {
+        this.logListenerCleanupError('freeWindowModeChange', error as BusinessError);
+      }
+      this.freeWindowListenerRegistered = false;
     }
     this.listenerCount = 0;
     this.observation.listenerCount = 0;
