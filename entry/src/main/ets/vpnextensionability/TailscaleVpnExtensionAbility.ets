@@ -316,6 +316,17 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private readonly runtimeDiagnostic: RuntimeDiagnosticService = new RuntimeDiagnosticService();
   private readonly memoryRelief: ProcessMemoryRelief = new ProcessMemoryRelief();
   private backgroundStatusTick: number = 0;
+  private uiInBackground: boolean = false;
+  private requestPollTick: number = 0;
+
+  private refreshUiBackgroundState(): void {
+    try {
+      const path: string = `${this.context.filesDir}/ui-foreground.txt`;
+      this.uiInBackground = fileIo.accessSync(path) && fileIo.readTextSync(path).trim() === '0';
+    } catch (_error) {
+      this.uiInBackground = false;
+    }
+  }
 
   onCreate(want: Want): void {
     if (want.parameters?.mesharcBindOnly === true) {
@@ -1507,6 +1518,14 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       if (this.destroying || this.backendStopInFlight || this.dnsRebuildInFlight) {
         return;
       }
+      if (this.uiInBackground) {
+        this.requestPollTick = (this.requestPollTick + 1) % 10;
+        if (this.requestPollTick !== 0) {
+          return;
+        }
+      } else {
+        this.requestPollTick = 0;
+      }
       PathDiagnosticService.poll(this.context.filesDir, this.pathDiagnosticProtection, this.pathDiagnosticProtectionCode);
       void this.processDnsDiagnosticRequest();
       void this.processDebugDnsRebuildRequest();
@@ -1546,7 +1565,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       } catch (_error) {
         screenOff = false;
       }
-      if (screenOff) {
+      this.refreshUiBackgroundState();
+      if (screenOff || this.uiInBackground) {
         this.backgroundStatusTick = (this.backgroundStatusTick + 1) % 5;
         if (this.backgroundStatusTick !== 0) {
           return;

@@ -14,6 +14,7 @@ export const backendLocalSendRefreshAsync: () => Promise<string>;
 export const backendTaildropIncomingSnapshot: () => Promise<string>;
 export const backendStopAsync: () => Promise<string>;
 export const backendTrimMemoryAsync: () => Promise<string>;
+export const setLoopbackKeepalive: (enabled: boolean) => boolean;
 export const backendLogoutAsync: () => Promise<string>;
 export const backendAuthURLAsync: () => Promise<string>;
 export const backendLoginWithAuthKeyAsync: (authKey: string) => Promise<string>;

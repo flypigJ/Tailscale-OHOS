@@ -5,6 +5,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { rpc } from '@kit.IPCKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import nativeBridge from 'libtailscale_ohos.so';
 import { StoragePaths } from './StoragePaths';
 import { DiagnosticEventStore } from './DiagnosticEventStore';
 import { SimulatedDownload } from './SimulatedDownload';
@@ -25,7 +26,7 @@ const EXTENSION_BIND_MAX_HEARTBEAT_AGE_MS: number = 3000;
 const EXTENSION_BIND_RETRY_MS: number = 10000;
 const START_RETRY_BASE_MS: number = 30000;
 const START_RETRY_MAX_MS: number = 300000;
-const KEEPALIVE_CHUNK_BYTES: number = 16384;
+const KEEPALIVE_CHUNK_BYTES: number = 4096;
 
 interface VpnConnectionIntent {
   desired: boolean;
@@ -76,6 +77,7 @@ export class VpnBackgroundTaskManager {
   private inBackground: boolean = false;
   private keepalive: SimulatedDownload = new SimulatedDownload();
   private keepaliveActive: boolean = false;
+  private nativeKeepaliveActive: boolean = false;
   private keepaliveEpoch: number = 0;
   private notificationPublishCount: number = 0;
   private suspendedTaskNeedsRefresh: boolean = false;
@@ -465,8 +467,18 @@ export class VpnBackgroundTaskManager {
     const shouldRun: boolean = this.monitoring && this.inBackground && this.task !== undefined &&
       !this.suppressedUntilDisconnect && !this.suspendedTaskNeedsRefresh;
     if (shouldRun) {
-      if (this.keepaliveActive) {
+      if (this.nativeKeepaliveActive || this.keepaliveActive) {
         return;
+      }
+      if (typeof nativeBridge !== 'undefined' && typeof nativeBridge?.setLoopbackKeepalive === 'function') {
+        try {
+          if (nativeBridge.setLoopbackKeepalive(true)) {
+            this.nativeKeepaliveActive = true;
+            return;
+          }
+        } catch (error) {
+          this.record('background_keepalive_failed', (error as BusinessError).code ?? -1);
+        }
       }
       const epoch: number = ++this.keepaliveEpoch;
       this.keepaliveActive = true;
@@ -493,6 +505,16 @@ export class VpnBackgroundTaskManager {
 
   private async stopKeepalive(): Promise<void> {
     this.keepaliveEpoch++;
+    if (this.nativeKeepaliveActive) {
+      this.nativeKeepaliveActive = false;
+      if (typeof nativeBridge !== 'undefined' && typeof nativeBridge?.setLoopbackKeepalive === 'function') {
+        try {
+          nativeBridge.setLoopbackKeepalive(false);
+        } catch (_error) {
+          // Best-effort native loopback teardown.
+        }
+      }
+    }
     const wasActive: boolean = this.keepaliveActive;
     this.keepaliveActive = false;
     if (!wasActive) {

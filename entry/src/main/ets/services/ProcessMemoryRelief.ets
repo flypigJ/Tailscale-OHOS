@@ -6,11 +6,14 @@ import {
   EnvironmentCallback
 } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
 import nativeBridge from 'libtailscale_ohos.so';
 import { DiagnosticEventStore } from './DiagnosticEventStore';
 
 const EVICT_COOLDOWN_MS: number = 15000;
 const PRESSURE_DEDUP_MS: number = 1000;
+const BACKGROUND_IDLE_TRIM_MS: number = 120000;
+const UI_FOREGROUND_STATE_FILE: string = 'ui-foreground.txt';
 const EVICT_TARGETS: string[] = ['libtailscale_go.so', 'libtailscale_ohos.so'];
 
 /** Coordinates non-blocking Go heap trimming and cold native page eviction. */
@@ -19,6 +22,7 @@ export class ProcessMemoryRelief {
   private source: 'ui' | 'vpn' = 'ui';
   private callbackId: number = -1;
   private settleTimer: number = -1;
+  private backgroundTrimTimer: number = -1;
   private lastEvictAtMs: number = 0;
   private lastPressureAtMs: number = 0;
   private lastPressureLevel: number = -1;
@@ -28,6 +32,9 @@ export class ProcessMemoryRelief {
     this.filesDir = filesDir;
     this.source = source;
     this.disposed = false;
+    if (this.source === 'ui') {
+      this.writeUiForegroundState(true);
+    }
     if (appContext === undefined || typeof appContext.on !== 'function' || this.callbackId >= 0) {
       return;
     }
@@ -49,6 +56,10 @@ export class ProcessMemoryRelief {
     if (this.settleTimer >= 0) {
       clearTimeout(this.settleTimer);
       this.settleTimer = -1;
+    }
+    this.stopBackgroundTrimTimer();
+    if (this.source === 'ui') {
+      this.writeUiForegroundState(false);
     }
     if (this.callbackId >= 0 && appContext !== undefined && typeof appContext.off === 'function') {
       const id: number = this.callbackId;
@@ -79,11 +90,61 @@ export class ProcessMemoryRelief {
     }, delayMs);
   }
 
+  onForeground(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.stopBackgroundTrimTimer();
+    if (this.source === 'ui') {
+      this.writeUiForegroundState(true);
+    }
+  }
+
   onBackground(): void {
     if (this.disposed) {
       return;
     }
+    if (this.source === 'ui') {
+      this.writeUiForegroundState(false);
+      this.startBackgroundTrimTimer();
+    }
     this.relieve('background', true);
+  }
+
+  private startBackgroundTrimTimer(): void {
+    this.stopBackgroundTrimTimer();
+    this.backgroundTrimTimer = setInterval((): void => {
+      if (!this.disposed) {
+        this.relieve('background_idle', false);
+      }
+    }, BACKGROUND_IDLE_TRIM_MS);
+  }
+
+  private stopBackgroundTrimTimer(): void {
+    if (this.backgroundTrimTimer >= 0) {
+      clearInterval(this.backgroundTrimTimer);
+      this.backgroundTrimTimer = -1;
+    }
+  }
+
+  private writeUiForegroundState(foreground: boolean): void {
+    if (this.filesDir.length === 0) {
+      return;
+    }
+    let file: fileIo.File | undefined = undefined;
+    try {
+      file = fileIo.openSync(`${this.filesDir}/${UI_FOREGROUND_STATE_FILE}`,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      fileIo.writeSync(file.fd, foreground ? '1' : '0');
+    } catch (_error) {
+      // Foreground throttling is best-effort and must never interrupt lifecycle transitions.
+    } finally {
+      if (file !== undefined) {
+        try {
+          fileIo.closeSync(file);
+        } catch (_closeError) {}
+      }
+    }
   }
 
   onMemoryLevel(level: AbilityConstant.MemoryLevel): void {

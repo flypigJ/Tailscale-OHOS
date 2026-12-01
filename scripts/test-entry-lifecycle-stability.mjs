@@ -39,6 +39,7 @@ function fixture() {
     ProcessMemoryRelief: class {
       register(...args) { memoryReliefCalls.push(['register', ...args]); }
       unregister(...args) { memoryReliefCalls.push(['unregister', ...args]); }
+      onForeground() { memoryReliefCalls.push(['onForeground']); }
       onBackground() { memoryReliefCalls.push(['onBackground']); }
       onMemoryLevel(level) { memoryReliefCalls.push(['onMemoryLevel', level]); }
     },
@@ -143,8 +144,9 @@ test('onMemoryLevel records ui_memory_level without throwing', () => {
   f.ability.runtimeDiagnostic.mark = (...args) => marks.push(args);
   assert.doesNotThrow(() => f.ability.onMemoryLevel(2));
   assert.deepEqual(marks, [['ui_memory_level', 2]]);
+  assert.doesNotThrow(() => f.ability.onForeground());
   assert.doesNotThrow(() => f.ability.onBackground());
-  assert.deepEqual(f.memoryReliefCalls, [['onMemoryLevel', 2], ['onBackground']]);
+  assert.deepEqual(f.memoryReliefCalls, [['onMemoryLevel', 2], ['onForeground'], ['onBackground']]);
 });
 
 test('native trim configures jemalloc low-memory mode and flushes calling and worker thread caches', () => {

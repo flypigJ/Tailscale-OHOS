@@ -661,13 +661,54 @@ test('starts loopback keepalive only while backgrounded with active VPN task and
   const f = fixture(); await f.start();
   assert.equal(f.keepaliveStarts.length, 0);
   f.manager.onBackground(f.context); await flush();
-  assert.deepEqual(f.keepaliveStarts, [16384]);
+  assert.deepEqual(f.keepaliveStarts, [4096]);
   f.manager.onForeground(f.context); await flush();
   assert.equal(f.keepaliveStops, 1);
   f.manager.onBackground(f.context); await flush();
   assert.equal(f.keepaliveStarts.length, 2);
   f.disconnected(); await f.tick();
   assert.equal(f.keepaliveStops, 2);
+});
+
+test('prefers zero-alloc native loopback keepalive over SimulatedDownload when nativeBridge exposes it', async () => {
+  const nativeCalls = [];
+  const f = fixture();
+  const nativeSource = readFileSync(new URL('../entry/src/main/ets/services/VpnBackgroundTaskManager.ets', import.meta.url), 'utf8');
+  const nativeJs = stripTypeScriptTypes(nativeSource.replace(/^import .*;\r?$/gm, '')
+    .replace('export class VpnBackgroundTaskManager', 'class VpnBackgroundTaskManager'));
+  const box = {
+    nativeBridge: { setLoopbackKeepalive: enabled => { nativeCalls.push(enabled); return true; } },
+    Date: { now: () => f.now }, setInterval: () => 1, clearInterval: () => {},
+    wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 }, getWantAgent: async () => ({}) },
+    backgroundTaskManager: {
+      ContinuousTaskCancelReason: { USER_CANCEL: 1, USER_CANCEL_REMOVE_NOTIFICATION: 3 },
+      on: (name, cb) => f.callbacks.set(name, cb), off: name => f.callbacks.delete(name),
+      startBackgroundRunning: async () => ({ notificationId: 42, continuousTaskId: 7 }),
+      getAllContinuousTasks: async () => [{ abilityName: 'EntryAbility', notificationId: 42, continuousTaskId: 7 }],
+      stopBackgroundRunning: async () => {},
+      requestSuspendDelay: () => ({ requestId: 500, actualDelayTime: 180000 }), cancelSuspendDelay: () => {}
+    },
+    SimulatedDownload: class {
+      async start() { throw Error('SimulatedDownload must not start when native keepalive succeeds'); }
+      async stop() {}
+    },
+    fileIo: { readTextSync: () => `OK | state=Running | tun=true | txBytes=1 | rxBytes=2 | heartbeatMs=${f.now}` },
+    StoragePaths: { vpnStatusPath: dir => dir + '/vpn-probe-status.txt' },
+    notificationManager: { SlotType: { LIVE_VIEW: 4 }, ContentType: { NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW: 5 }, publish: async () => {} },
+    hilog: { info: () => {}, error: () => {} }, DiagnosticEventStore: { recordDetailed: () => {} }
+  };
+  vm.runInNewContext(nativeJs + '\nglobalThis.Manager = VpnBackgroundTaskManager;', box);
+  const manager = new box.Manager();
+  manager.register(f.context); await flush();
+  assert.deepEqual(nativeCalls, []);
+  manager.onBackground(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true]);
+  manager.onForeground(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true, false]);
+  manager.onBackground(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true, false, true]);
+  manager.unregister(); await flush();
+  assert.deepEqual(nativeCalls, [true, false, true, false]);
 });
 
 test('rebuilds suspended continuous task via transient delay bridge without unbinding the VPN extension', async () => {

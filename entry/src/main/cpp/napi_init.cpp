@@ -5,7 +5,16 @@
 #if defined(__OHOS__)
 #include <malloc.h>
 #endif
+#if defined(__OHOS__) || defined(__linux__)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#endif
+#include <atomic>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
@@ -13,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -35,6 +45,170 @@ void FlushCurrentThreadMallocCache() noexcept
     (void)mallopt(M_FLUSH_THREAD_CACHE, 0);
 #endif
 }
+
+#if defined(__OHOS__) || defined(__linux__)
+class LoopbackKeepaliveController {
+public:
+    ~LoopbackKeepaliveController()
+    {
+        Stop();
+    }
+
+    bool SetEnabled(bool enabled) noexcept
+    {
+        return enabled ? Start() : Stop();
+    }
+
+private:
+    bool Start() noexcept
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (running_) {
+            return true;
+        }
+        int listenFd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (listenFd < 0) {
+            return false;
+        }
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (bind(listenFd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            listen(listenFd, 1) != 0) {
+            close(listenFd);
+            return false;
+        }
+        socklen_t addrLen = sizeof(addr);
+        if (getsockname(listenFd, reinterpret_cast<sockaddr*>(&addr), &addrLen) != 0) {
+            close(listenFd);
+            return false;
+        }
+        int clientFd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (clientFd < 0) {
+            close(listenFd);
+            return false;
+        }
+        if (connect(clientFd, reinterpret_cast<const sockaddr*>(&addr), addrLen) != 0) {
+            close(clientFd);
+            close(listenFd);
+            return false;
+        }
+        int serverFd = accept(listenFd, nullptr, nullptr);
+        close(listenFd);
+        if (serverFd < 0) {
+            close(clientFd);
+            return false;
+        }
+        (void)fcntl(serverFd, F_SETFD, FD_CLOEXEC);
+        timeval tv{};
+        tv.tv_sec = 0;
+        tv.tv_usec = 500000;
+        (void)setsockopt(clientFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(clientFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(serverFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        (void)setsockopt(serverFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+        stopRequested_.store(false);
+        clientFd_ = clientFd;
+        serverFd_ = serverFd;
+        running_ = true;
+        try {
+            worker_ = std::thread(&LoopbackKeepaliveController::RunLoop, this, clientFd, serverFd);
+        } catch (...) {
+            running_ = false;
+            clientFd_ = -1;
+            serverFd_ = -1;
+            close(clientFd);
+            close(serverFd);
+            return false;
+        }
+        return true;
+    }
+
+    bool Stop() noexcept
+    {
+        std::thread threadToJoin;
+        int clientFd = -1;
+        int serverFd = -1;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopRequested_.store(true);
+            clientFd = clientFd_;
+            serverFd = serverFd_;
+            clientFd_ = -1;
+            serverFd_ = -1;
+            running_ = false;
+            if (worker_.joinable()) {
+                threadToJoin = std::move(worker_);
+            }
+        }
+        cv_.notify_all();
+        if (clientFd >= 0) {
+            shutdown(clientFd, SHUT_RDWR);
+        }
+        if (serverFd >= 0) {
+            shutdown(serverFd, SHUT_RDWR);
+        }
+        if (threadToJoin.joinable()) {
+            threadToJoin.join();
+        }
+        if (clientFd >= 0) {
+            close(clientFd);
+        }
+        if (serverFd >= 0) {
+            close(serverFd);
+        }
+        FlushCurrentThreadMallocCache();
+        return true;
+    }
+
+    void RunLoop(int clientFd, int serverFd) noexcept
+    {
+        char tx[4096]{};
+        char rx[4096]{};
+        while (!stopRequested_.load()) {
+            size_t totalSent = 0;
+            while (totalSent < sizeof(tx) && !stopRequested_.load()) {
+                const ssize_t n = send(clientFd, tx + totalSent, sizeof(tx) - totalSent, MSG_NOSIGNAL);
+                if (n <= 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    FlushCurrentThreadMallocCache();
+                    return;
+                }
+                totalSent += static_cast<size_t>(n);
+            }
+            size_t totalRecv = 0;
+            while (totalRecv < totalSent && !stopRequested_.load()) {
+                const ssize_t n = recv(serverFd, rx, sizeof(rx), 0);
+                if (n <= 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    FlushCurrentThreadMallocCache();
+                    return;
+                }
+                totalRecv += static_cast<size_t>(n);
+            }
+            std::unique_lock<std::mutex> lock(mutex_);
+            cv_.wait_for(lock, std::chrono::milliseconds(1000), [this]() { return stopRequested_.load(); });
+        }
+        FlushCurrentThreadMallocCache();
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::atomic<bool> stopRequested_{false};
+    bool running_{false};
+    int clientFd_{-1};
+    int serverFd_{-1};
+    std::thread worker_;
+};
+
+LoopbackKeepaliveController g_loopbackKeepalive;
+#endif
 
 void ConfigureProcessAllocatorForLowMemory() noexcept
 {
@@ -867,6 +1041,30 @@ napi_value BackendTrimMemoryAsync(napi_env env, napi_callback_info info)
     }, "TailscaleBackendTrimMemory");
 }
 
+napi_value SetLoopbackKeepalive(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    bool enabled = false;
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1 ||
+        napi_get_value_bool(env, args[0], &enabled) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "setLoopbackKeepalive requires a boolean argument");
+        return nullptr;
+    }
+    bool active = false;
+#if defined(__OHOS__) || defined(__linux__)
+    active = g_loopbackKeepalive.SetEnabled(enabled);
+#else
+    (void)enabled;
+#endif
+    napi_value result = nullptr;
+    if (napi_get_boolean(env, active, &result) != napi_ok) {
+        napi_throw_error(env, nullptr, "Failed to return loopback keepalive status");
+        return nullptr;
+    }
+    return result;
+}
+
 napi_value BackendLogoutAsync(napi_env env, napi_callback_info info)
 {
     (void)info;
@@ -1285,6 +1483,8 @@ static napi_value Init(napi_env env, napi_value exports)
             nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendStopAsync", nullptr, GuardCallback<BackendStopAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendTrimMemoryAsync", nullptr, GuardCallback<BackendTrimMemoryAsync>, nullptr, nullptr, nullptr,
+            napi_default, nullptr},
+        {"setLoopbackKeepalive", nullptr, GuardCallback<SetLoopbackKeepalive>, nullptr, nullptr, nullptr,
             napi_default, nullptr},
         {"backendLogoutAsync", nullptr, GuardCallback<BackendLogoutAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendAuthURLAsync", nullptr, GuardCallback<BackendAuthURLAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -181,6 +181,7 @@ export default class EntryAbility extends UIAbility {
 
   onForeground(): void {
     this.runtimeDiagnostic.mark('ui_foreground');
+    this.memoryRelief.onForeground();
     this.vpnBackgroundTask.onForeground(this.context);
     this.applyEdgeToEdge(this.context.config.colorMode);
     this.context.eventHub.emit(APP_FOREGROUND_EVENT);
