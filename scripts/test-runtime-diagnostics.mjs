@@ -219,3 +219,52 @@ test('crash and freeze top-level numeric PID can be correlated without private p
  assert.doesNotMatch(JSON.stringify(f.rows('ui')),/PRIVATE/);
 });
 
+test('resident samples include battery SOC, process RSS/Swap, native heap, and oom_score_adj when available', () => {
+ const f = fixture();
+ const origReadTextSync = f.files;
+ origReadTextSync.set('/proc/self/oom_score_adj', '300\n');
+ origReadTextSync.set('/proc/self/oom_score', '879\n');
+ // Extend fixture globals for batterySOC and hidebug native/RSS counters
+ const box = {
+  process: { pid: 88 }, RUNTIME_BUILD_FINGERPRINT: 'test',
+  Date: { now: () => f.now },
+  setInterval: (cb, delay) => { const id = ++f.next; f.timers.set(id, { cb, delay }); return id; },
+  clearInterval: id => f.timers.delete(id),
+  fileIo: {
+   OpenMode: { CREATE: 1, WRITE_ONLY: 2, APPEND: 4 },
+   accessSync: path => origReadTextSync.has(path),
+   statSync: path => ({ size: origReadTextSync.get(path).length }),
+   readTextSync: path => { if (!origReadTextSync.has(path)) throw Error('missing'); return origReadTextSync.get(path); },
+   openSync: path => { const fd = ++f.next; f.handles.set(fd, path); return { fd }; },
+   writeSync: (fd, text) => { const path = f.handles.get(fd); origReadTextSync.set(path, (origReadTextSync.get(path) || '') + text); return text.length; },
+   fsyncSync: () => {},
+   closeSync: file => f.handles.delete(file.fd),
+   unlinkSync: path => origReadTextSync.delete(path),
+   renameSync: (from, to) => { origReadTextSync.set(to, origReadTextSync.get(from)); origReadTextSync.delete(from); },
+   copyFileSync: (from, to) => origReadTextSync.set(to, origReadTextSync.get(from))
+  },
+  power: { isActive: () => false, getPowerMode: () => 600 },
+  batteryInfo: { chargingStatus: 0, batterySOC: 87 },
+  hidebug: {
+   getAppVMMemoryInfo: () => ({ heapUsed: 123n, totalHeap: 456n }),
+   getRssInfo: () => ({ rss: 67573n, swapRss: 2067n }),
+   getNativeHeapAllocatedSize: () => BigInt(60127232),
+   getNativeHeapSize: () => BigInt(61616128)
+  },
+  hiAppEvent: { domain: { OS: 'OS' }, event: { APP_KILLED: 'APP_KILLED', APP_CRASH: 'APP_CRASH', APP_FREEZE: 'APP_FREEZE' }, addWatcher: () => ({}), removeWatcher() {} }
+ };
+ vm.runInNewContext(js + '\nglobalThis.Service = RuntimeDiagnosticService;', box);
+ const svc = new box.Service();
+ svc.start('/files', 'vpn');
+ const rows = (origReadTextSync.get('/files/runtime-vpn-0.ndjson') || '').trim().split('\n').filter(Boolean).map(JSON.parse);
+ const byEvent = new Map(rows.map(r => [r.event, r.code]));
+ assert.equal(byEvent.get('battery_soc'), 87);
+ assert.equal(byEvent.get('process_rss_kb'), 67573);
+ assert.equal(byEvent.get('process_swap_kb'), 2067);
+ assert.equal(byEvent.get('native_heap_alloc_kb'), 58718);
+ assert.equal(byEvent.get('native_heap_size_kb'), 60172);
+ assert.equal(byEvent.get('oom_score_adj'), 300);
+ assert.equal(byEvent.get('oom_score'), 879);
+ svc.stop();
+});
+

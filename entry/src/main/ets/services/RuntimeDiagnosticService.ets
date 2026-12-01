@@ -211,12 +211,34 @@ export class RuntimeDiagnosticService {
       this.mark('screen_active', power.isActive() ? 1 : 0);
       this.mark('power_mode', power.getPowerMode());
       this.mark('charging_state', batteryInfo.chargingStatus);
+      if (Number.isSafeInteger(batteryInfo.batterySOC)) this.mark('battery_soc', batteryInfo.batterySOC);
     } catch (_error) { this.mark('power_status_unavailable'); }
     try {
       const memory: hidebug.VMMemoryInfo = hidebug.getAppVMMemoryInfo();
       this.mark('vm_heap_used_kb', Number(memory.heapUsed));
       this.mark('vm_heap_total_kb', Number(memory.totalHeap));
     } catch (_error) { this.mark('vm_memory_unavailable'); }
+    try {
+      const rssInfo: hidebug.RssInfo = hidebug.getRssInfo();
+      this.mark('process_rss_kb', Number(rssInfo.rss));
+      this.mark('process_swap_kb', Number(rssInfo.swapRss));
+    } catch (_error) {}
+    try {
+      this.mark('native_heap_alloc_kb', Math.floor(Number(hidebug.getNativeHeapAllocatedSize()) / 1024));
+      this.mark('native_heap_size_kb', Math.floor(Number(hidebug.getNativeHeapSize()) / 1024));
+    } catch (_error) {}
+    try {
+      const rawAdj: string = fileIo.readTextSync('/proc/self/oom_score_adj').trim();
+      if (/^-?\d+$/.test(rawAdj)) {
+        const adj: number = Number(rawAdj);
+        if (Number.isSafeInteger(adj)) this.mark('oom_score_adj', adj);
+      }
+      const rawScore: string = fileIo.readTextSync('/proc/self/oom_score').trim();
+      if (/^-?\d+$/.test(rawScore)) {
+        const score: number = Number(rawScore);
+        if (Number.isSafeInteger(score)) this.mark('oom_score', score);
+      }
+    } catch (_error) {}
   }
 
   private statusNumber(status: string, field: string): number {
