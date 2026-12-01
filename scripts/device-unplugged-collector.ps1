@@ -31,15 +31,15 @@ function Write-Utf8Lf([string]$path, [string]$text) {
 
 $probeOnceScript = @'
 #!/bin/sh
-# Single-shot read-only device probe for MeshArc unplugged telemetry (zero awk).
+# Single-shot read-only device probe for MeshArc unplugged telemetry (sed/grep/POSIX sh only).
 FILES_DIR="__FILES_DIR__"
-NOW_S=$(date +%s 2>/dev/null | tr -dc '0-9')
+NOW_S=$(date +%s 2>/dev/null | sed 's/[^0-9]//g')
 [ -z "$NOW_S" ] && NOW_S=0
 NOW_MS="${NOW_S}000"
 
 read_int() {
   if [ -r "$1" ]; then
-    val=$(cat "$1" 2>/dev/null | tr -dc '-0-9')
+    val=$(cat "$1" 2>/dev/null | sed 's/[^-0-9]//g')
   else
     val=""
   fi
@@ -55,7 +55,7 @@ read_kv_kb() {
   [ -n "$val" ] && printf '%s' "$val" || printf 'null'
 }
 
-PWR=$(hidumper -s 3301 -a -s 2>/dev/null | sed -n 's/.*Current State:[[:space:]]*//p' | sed -n '1p' | tr -dc 'A-Za-z0-9_')
+PWR=$(hidumper -s 3301 -a -s 2>/dev/null | sed -n 's/.*Current State:[[:space:]]*//p' | sed -n '1p' | sed 's/[^A-Za-z0-9_]//g')
 [ -z "$PWR" ] && PWR="unknown"
 
 MEM_AVAIL=$(read_kv_kb /proc/meminfo MemAvailable)
@@ -84,10 +84,15 @@ if [ -n "$AA_DUMP" ]; then
 $AA_DUMP
 EOF
 fi
-FG=$(printf '%s' "$FG" | tr -dc 'A-Za-z0-9._,:-')
+FG=$(printf '%s' "$FG" | sed 's/[^A-Za-z0-9._,:-]//g')
 
-UP=$(pidof io.github.tailscaleohos 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+$' | sed -n '1p')
-VP=$(pidof io.github.tailscaleohos:vpn 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+$' | sed -n '1p')
+set -- $(pidof io.github.tailscaleohos 2>/dev/null)
+UP="$1"
+case "$UP" in *[!0-9]*|"") UP="" ;; esac
+
+set -- $(pidof io.github.tailscaleohos:vpn 2>/dev/null)
+VP="$1"
+case "$VP" in *[!0-9]*|"") VP="" ;; esac
 
 UI_ADJ="null"; UI_SCORE="null"; UI_RSS="null"; UI_SWAP="null"
 if [ -n "$UP" ] && [ -d "/proc/$UP" ]; then
@@ -116,22 +121,22 @@ if [ -r "$FILES_DIR/vpn-probe-status.txt" ]; then
 fi
 
 extract_field() {
-  printf '%s' "$STATUS_LINE" | sed -n "s/.*[[:space:]|]*$1=\([^ |]*\).*/\1/p" | sed -n '1p' | tr -dc 'A-Za-z0-9_.-'
+  printf '%s' "$STATUS_LINE" | sed -n "s/.*[[:space:]|]*$1=\([^ |]*\).*/\1/p" | sed -n '1p' | sed 's/[^A-Za-z0-9_.-]//g'
 }
 
 VPN_STATE=$(extract_field state)
 [ -z "$VPN_STATE" ] && VPN_STATE="unknown"
 VPN_TUN=$(extract_field tun)
 [ "$VPN_TUN" = "true" ] && TUN_JSON="true" || TUN_JSON="false"
-HB_MS=$(extract_field heartbeatMs | tr -dc '0-9')
+HB_MS=$(extract_field heartbeatMs | sed 's/[^0-9]//g')
 if [ -n "$HB_MS" ] && [ "$NOW_MS" -gt 0 ] 2>/dev/null; then
   HB_AGE=$((NOW_MS - HB_MS))
 else
   HB_AGE="null"
 fi
-TX_BYTES=$(extract_field txBytes | tr -dc '0-9'); [ -z "$TX_BYTES" ] && TX_BYTES="null"
-RX_BYTES=$(extract_field rxBytes | tr -dc '0-9'); [ -z "$RX_BYTES" ] && RX_BYTES="null"
-TSESS=$(extract_field trafficSession | tr -dc '0-9'); [ -z "$TSESS" ] && TSESS="null"
+TX_BYTES=$(extract_field txBytes | sed 's/[^0-9]//g'); [ -z "$TX_BYTES" ] && TX_BYTES="null"
+RX_BYTES=$(extract_field rxBytes | sed 's/[^0-9]//g'); [ -z "$RX_BYTES" ] && RX_BYTES="null"
+TSESS=$(extract_field trafficSession | sed 's/[^0-9]//g'); [ -z "$TSESS" ] && TSESS="null"
 
 printf '{"tsMs":%s,"power":"%s","memAvailKb":%s,"swapFreeKb":%s,"fg":"%s","uiPid":"%s","uiAdj":%s,"uiScore":%s,"uiRssKb":%s,"uiSwapKb":%s,"vpnPid":"%s","vpnAdj":%s,"vpnScore":%s,"vpnRssKb":%s,"vpnSwapKb":%s,"vpnAnonKb":%s,"state":"%s","tun":%s,"hbAgeMs":%s,"txBytes":%s,"rxBytes":%s,"session":%s}\n' \
   "$NOW_MS" "$PWR" "$MEM_AVAIL" "$SWAP_FREE" "$FG" \
@@ -155,7 +160,7 @@ trap 'rm -f "$PID_FILE"; exit 0' INT TERM
 
 while true; do
   if [ -f "$OUT_FILE" ]; then
-    SZ=$(wc -c < "$OUT_FILE" 2>/dev/null | tr -dc '0-9')
+    SZ=$(wc -c < "$OUT_FILE" 2>/dev/null | sed 's/[^0-9]//g')
     if [ -n "$SZ" ] && [ "$SZ" -ge "$MAX_BYTES" ] 2>/dev/null; then
       mv -f "$OUT_FILE" "$PREV_FILE"
     fi
@@ -183,7 +188,7 @@ switch ($Action) {
       Write-Utf8Lf $localProbe $probeOnceScript
       Write-Utf8Lf $localCollector $collectorScript
 
-      $null = Invoke-Hdc @('shell', "if [ -r $remoteDir/collector.pid ]; then P=`$(cat $remoteDir/collector.pid 2>/dev/null | tr -dc '0-9'); [ -n `"`$P`" ] && kill `$P 2>/dev/null; fi; rm -rf $remoteDir/samples.ndjson $remoteDir/samples.prev.ndjson $remoteDir/collector.pid; mkdir -p $remoteDir")
+      $null = Invoke-Hdc @('shell', "if [ -r $remoteDir/collector.pid ]; then P=`$(cat $remoteDir/collector.pid 2>/dev/null | sed 's/[^0-9]//g'); [ -n `"`$P`" ] && kill `$P 2>/dev/null; fi; rm -rf $remoteDir/samples.ndjson $remoteDir/samples.prev.ndjson $remoteDir/collector.pid; mkdir -p $remoteDir")
       $null = Invoke-Hdc @('file', 'send', $localProbe, "$remoteDir/probe-once.sh")
       $null = Invoke-Hdc @('file', 'send', $localCollector, "$remoteDir/collector.sh")
       $null = Invoke-Hdc @('shell', "chmod 755 $remoteDir/probe-once.sh $remoteDir/collector.sh")
@@ -191,24 +196,24 @@ switch ($Action) {
       # Launch detached with setsid so it survives USB unplug (hdcd stop).
       $null = Invoke-Hdc @('shell', "setsid /bin/sh $remoteDir/collector.sh $IntervalSeconds </dev/null >/dev/null 2>&1 &")
       Start-Sleep -Seconds 3
-      $verify = Invoke-Hdc @('shell', "COL_PID=`$(cat $remoteDir/collector.pid 2>/dev/null | tr -dc '0-9'); echo PID=`$COL_PID; ps -o pid,ppid,stat,args -p `$COL_PID 2>/dev/null; echo LINES=`$(wc -l < $remoteDir/samples.ndjson 2>/dev/null); head -n 1 $remoteDir/samples.ndjson 2>/dev/null")
+      $verify = Invoke-Hdc @('shell', "COL_PID=`$(cat $remoteDir/collector.pid 2>/dev/null | sed 's/[^0-9]//g'); echo PID=`$COL_PID; ps -o pid,ppid,stat,args -p `$COL_PID 2>/dev/null; echo LINES=`$(wc -l < $remoteDir/samples.ndjson 2>/dev/null); head -n 1 $remoteDir/samples.ndjson 2>/dev/null")
       Write-Host $verify
-      if ($verify -notmatch 'PID=\d+' -or $verify -notmatch '"tsMs":\d+') {
+      if ($verify -notmatch 'PID=\d+' -or $verify -notmatch '"uiPid":"\d+"' -or $verify -notmatch '"vpnPid":"\d+"') {
         throw "Collector failed startup smoke verification: $verify"
       }
-      Write-Host "Detached resident collector started (interval=${IntervalSeconds}s). Note: /data/local/tmp daemon runs while hdcd/shell stays alive; app RuntimeDiagnosticService continues across reboot/unplug."
+      Write-Host "Detached resident collector started (interval=${IntervalSeconds}s). App RuntimeDiagnosticService also records independently across unplug/reboot."
     } finally {
       Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tempDir
     }
   }
 
   'status' {
-    $st = Invoke-Hdc @('shell', "COL_PID=`$(cat $remoteDir/collector.pid 2>/dev/null | tr -dc '0-9'); echo COL_PID=`$COL_PID; if [ -n `"`$COL_PID`" ]; then ps -o pid,ppid,stat,etime,args -p `$COL_PID 2>/dev/null || echo NOT_RUNNING; else echo NOT_RUNNING; fi; echo SAMPLE_LINES=`$(wc -l < $remoteDir/samples.ndjson 2>/dev/null); echo LAST_SAMPLE=; tail -n 1 $remoteDir/samples.ndjson 2>/dev/null")
+    $st = Invoke-Hdc @('shell', "COL_PID=`$(cat $remoteDir/collector.pid 2>/dev/null | sed 's/[^0-9]//g'); echo COL_PID=`$COL_PID; if [ -n `"`$COL_PID`" ]; then ps -o pid,ppid,stat,etime,args -p `$COL_PID 2>/dev/null || echo NOT_RUNNING; else echo NOT_RUNNING; fi; echo SAMPLE_LINES=`$(wc -l < $remoteDir/samples.ndjson 2>/dev/null); echo LAST_SAMPLE=; tail -n 1 $remoteDir/samples.ndjson 2>/dev/null")
     Write-Host $st
   }
 
   'stop' {
-    $res = Invoke-Hdc @('shell', "if [ -r $remoteDir/collector.pid ]; then P=`$(cat $remoteDir/collector.pid 2>/dev/null | tr -dc '0-9'); [ -n `"`$P`" ] && kill `$P 2>/dev/null && echo KILLED=`$P; rm -f $remoteDir/collector.pid; else echo NO_PID_FILE; fi")
+    $res = Invoke-Hdc @('shell', "if [ -r $remoteDir/collector.pid ]; then P=`$(cat $remoteDir/collector.pid 2>/dev/null | sed 's/[^0-9]//g'); [ -n `"`$P`" ] && kill `$P 2>/dev/null && echo KILLED=`$P; rm -f $remoteDir/collector.pid; else echo NO_PID_FILE; fi")
     Write-Host $res
   }
 
