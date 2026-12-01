@@ -1816,7 +1816,7 @@
     },
     {
       "name": "setting_tailnet_dns_description",
-      "value": "解析 Tailnet 设备名，并应用网络的 DNS 规则。断开连接后可更改，下次连接生效。"
+      "value": "使用设备名访问并应用网络 DNS 规则，断开连接后可更改"
     },
     {
       "name": "network_setting_failed",
@@ -2768,19 +2768,23 @@
     },
     {
       "name": "feature_guide_title",
-      "value": "功能开启指南"
+      "value": "使用指南"
+    },
+    {
+      "name": "feature_guide_summary",
+      "value": "连接、传输、路由与串流"
     },
     {
       "name": "feature_guide_intro",
-      "value": "点击功能查看开启步骤和成功判断。多数功能直接用开关；远程共享等高级功能才需要后台策略。MeshArc 不会代你改 tailnet 权限；不要用示例覆盖现有策略，不确定时请管理员协助。"
+      "value": "按功能查看简明配置步骤。"
     },
     {
       "name": "feature_guide_policy_hint",
-      "value": "只读策略示例：替换身份并合并到已有数组。长按 → 全选 → 复制。仅授权自己未打标签设备上的 docs 共享。"
+      "value": "将 you@example.com 替换为你的账号，合并到现有 nodeAttrs 与 grants 数组，请勿整份替换原策略（NAS 或标签设备需单独授权）。"
     },
     {
       "name": "feature_guide_commands_hint",
-      "value": "在远端电脑执行，不是在手机执行；先替换示例目录/网段。长按仅选中适用于你的平台的命令行并复制，不要连同标题或其他平台的命令一起执行。"
+      "value": "在远端电脑终端执行（不是在手机执行），请先替换为真实目录或网段："
     },
     {
       "name": "feature_guide_connect_title",
@@ -2788,7 +2792,7 @@
     },
     {
       "name": "feature_guide_connect_body",
-      "value": "1. 在电脑、NAS 或服务器安装 Tailscale，并登录同一个 tailnet。\n2. 打开 MeshArc，完成浏览器登录，点击连接并允许系统 VPN 请求。\n3. 等待已连接，在主页选择在线设备，复制它的 Tailscale IP（通常是 100.x.x.x），在对应客户端访问服务。\n确认：两端在线，且目标服务已启动。无需编辑 config。\n排查：先断开其他系统 VPN；设备被要求审批时，请管理员在 Machines 中批准。「使用 MagicDNS」开关默认开启；管理端已启用 MagicDNS 时，可在设备详情复制设备名，否则请使用 IP；重启后需手动连接。"
+      "value": "1. 在电脑或 NAS 安装 Tailscale，登录同一账号。\n2. 在 MeshArc 登录并点击「连接」，允许系统 VPN 权限。\n3. 点击主页在线设备，复制 IP 或设备名即可访问服务。\n\n提示：「使用 MagicDNS」默认开启，启用后可直接用设备名访问；若后台易断连，可在「设置 → 后台运行」开启增强保活。"
     },
     {
       "name": "feature_guide_taildrop_title",
@@ -2796,7 +2800,7 @@
     },
     {
       "name": "feature_guide_taildrop_body",
-      "value": "开启位置：Tailscale 管理后台 → Settings → General → Send Files（Taildrop）。\n1. 由 Owner 或 Admin 打开 Send Files；这是后台开关，不用写 config。\n2. 两端登录同一用户账号并连接 Tailscale，接收端运行支持 Taildrop 的客户端。带标签设备、别人共享给你的设备不能作为个人 Taildrop 目标。\n3. 在 MeshArc 的传输页（MeshSend）选择标有 Taildrop 可用的设备，再选文件或照片发送；接收文件后按提示保存到文件或图库。\n确认：目标显示 Taildrop 可用，小文件发送后可在接收端找到。\n排查：检查后台开关、设备归属、在线状态和接收端版本。LocalSend 可用不代表 Taildrop 可用。\n平台补充：macOS 首次使用还需在系统设置 → 通用 → 登录项与扩展 → 共享中允许 Tailscale；Linux/NAS 的保存方式请按官方 Taildrop 指南设置。"
+      "value": "1. 管理员在管理后台「Settings → General」开启 Send Files。\n2. 发送与接收设备登录同一个人账号并保持在线。\n3. 在「传输」页选择设备发送文件或照片，收到的内容可保存至文件或图库。\n\n提示：带标签或他人共享的设备不支持个人 Taildrop；macOS 首次使用需在系统「共享」扩展中勾选 Tailscale。"
     },
     {
       "name": "feature_guide_taildrive_title",
@@ -2804,7 +2808,7 @@
     },
     {
       "name": "feature_guide_taildrive_body",
-      "value": "Taildrive 不是 Taildrop 开关：需要后台授权，并在电脑上共享文件夹；MeshArc 当前用于访问远端共享，不发布手机文件夹。官方功能仍处于 alpha。\n1. 请 Owner、Admin 或 Network admin 打开后台 Access controls。优先用可视化编辑器的 Node attributes 为自己的用户添加 drive:share 和 drive:access，再添加 tailscale.com/cap/drive 应用授权。\n2. 不熟悉策略时，使用下方只读示例：将 you@example.com 换成后台自己的登录身份。它仅允许该用户读取自己名下、未打标签设备的共享；默认不开放写入。若可视化编辑器无法表达应用授权，再切换 JSON editor。\n3. 保留原策略，将示例中的对象分别加入已有 nodeAttrs 和 grants 数组；没有该数组才新建。不要整份替换、重复同名顶层字段或把源/目标改为 *。校验通过并保存。没有编辑权限，请管理员帮忙。\n4. 在 Windows、macOS 或 Linux 的 Tailscale 1.64.0+ 客户端创建共享；下方命令中的路径必须换成电脑上的现有文件夹。在运行 Tailscale 的电脑终端执行，不是在手机或后台执行。\n5. MeshArc 连接后打开文件页并刷新，按设备 → 共享名进入。\n确认：能看到 docs 和其中的文件。只读示例下上传、删除等写操作被拒绝是正常的；确实需要写入时，请管理员将该授权的 ro 改成 rw。\n排查：能看到设备但没有共享，请查电脑是否发布共享、两项 nodeAttrs、应用授权、文件夹系统权限。NAS/标签设备和跨用户共享需单独设计权限，不能直接套用本例。\n电脑提示：先用文件管理器创建要共享的目录。若提示找不到 tailscale 命令，请检查客户端安装和命令行路径；macOS 也可按官方指南显示 File Sharing 设置，选择共享文件夹并将共享名设为 docs。"
+      "value": "1. 在管理后台 Access controls 为账号添加 drive:share、drive:access 属性及 tailscale.com/cap/drive 授权。\n2. 在电脑终端运行共享命令（Tailscale 1.64+），发布本地文件夹。\n3. 连接后打开「文件」页，按「设备 → 共享名」浏览内容。\n\n提示：下方只读示例下上传、删除等写操作默认关闭，需要写入可将权限由 ro 改为 rw。"
     },
     {
       "name": "feature_guide_localsend_title",
@@ -2812,7 +2816,7 @@
     },
     {
       "name": "feature_guide_localsend_body",
-      "value": "1. 接收端安装并打开 LocalSend 或兼容的捷传，保持接收服务运行，并允许它访问网络。无需 Taildrop 开关或 Tailscale 策略示例。\n2. 跨网络传输时让两端连接同一个 tailnet，并确认其访问策略允许接收端服务；同一局域网仍需允许发现和接收端口。\n3. 在 MeshArc 传输页查看 LocalSend 状态，选择可用目标；两种协议都可用时按提示选择 LocalSend。\n4. 接收端确认传输请求；如更改过接收端口，在 MeshArc 对应设备的端口设置中填写实际端口（默认通常为 53317）。\n确认：LocalSend 状态可用，接收端收到文件。\n排查：检查接收应用是否在运行、防火墙、网络授权和端口。它与 Taildrop 的开关、可用状态互相独立。"
+      "value": "1. 在接收端打开 LocalSend 或捷传，保持接收服务开启。\n2. 跨网传输时两端连接同一 tailnet，局域网内保持同一 Wi-Fi。\n3. 在「传输」页选择目标设备发送，并在接收端确认。\n\n提示：若接收端修改过默认端口（53317），可在设备端口设置中同步修改。"
     },
     {
       "name": "feature_guide_exit_title",
@@ -2820,7 +2824,7 @@
     },
     {
       "name": "feature_guide_exit_body",
-      "value": "1. 在准备作为出口的电脑上连接 Tailscale。Windows/macOS 优先在客户端启用 Run exit node；Linux 先按官方指南启用 IP 转发，再执行下方命令。\n2. 请管理员在后台 Machines 找到该电脑 → Edit route settings → 批准 Use as exit node。还需策略允许你使用出口，不能只批准节点就算完成。\n3. 回到 MeshArc → 设置 → 网络与连接，选择该出口节点；需要同时访问当前 Wi-Fi 的局域网时开启允许本地网络访问。若界面要求先断开连接，请按提示操作后重连。\n确认：选中节点后，网络出口符合预期；选择不使用出口节点可恢复。\n排查：检查远端在线、管理员批准、使用权限、IP 转发和防火墙。此功能是使用远端出口，不是把手机发布成出口节点。"
+      "value": "1. 在作为出口的电脑客户端开启「Run exit node」（Linux 需先开启 IP 转发）。\n2. 在管理后台 Machines → Edit route settings 批准该出口节点。\n3. 在「设置 → 网络与连接」选择该节点；需同时访问当前局域网时开启「允许本地网络访问」。\n\n提示：切回「不使用出口节点」即可恢复常规网络。"
     },
     {
       "name": "feature_guide_subnet_title",
@@ -2828,7 +2832,7 @@
     },
     {
       "name": "feature_guide_subnet_body",
-      "value": "1. 在能访问目标内网的电脑/NAS 上安装 Tailscale，按该平台官方指南开启 IP 转发。\n2. 下方只是示例：把 192.168.1.0/24 换成真实目标网段，并在该路由设备上发布；已有多条路由时保留完整列表，不要用示例覆盖。\n3. 请管理员在后台 Machines → 路由设备 → Edit route settings 批准该网段，并允许你的用户访问需要的目标 IP 和端口。\n4. MeshArc → 设置 → 网络与连接 → 开启接受子网路由，连接后用内网设备原本的 IP 访问。\n确认：能访问获授权的内网服务。\n排查：检查网段与当前 Wi-Fi 是否重叠、路由批准、访问策略、IP 转发和目标防火墙。不需要在每个内网设备安装 Tailscale，也不代表允许访问整个内网。"
+      "value": "1. 在内网电脑或 NAS 开启 IP 转发，并发布目标网段路由。\n2. 在管理后台 Machines → Edit route settings 批准该子网路由。\n3. 在「设置 → 网络与连接」开启「接受子网路由」，连接后直接用内网原 IP 访问。\n\n提示：请避免目标网段与当前所连 Wi-Fi 网段重叠。"
     },
     {
       "name": "feature_guide_media_title",
@@ -2836,7 +2840,7 @@
     },
     {
       "name": "feature_guide_media_body",
-      "value": "1. 在电脑或 NAS 安装并启动 Jellyfin、Emby 或 Plex，先在服务端确认媒体库和账号能正常使用。\n2. 让服务端和手机连接同一个 tailnet；确认服务器监听可访问的地址、端口和防火墙，而不是只监听 127.0.0.1。无需 Taildrop/Taildrive 授权。\n3. 在手机安装兼容的 HosPlayer，在 MeshArc 的设备详情选择已识别的媒体服务并打开播放器；在播放器里登录媒体账号。\n确认：HosPlayer 能打开媒体库并播放测试视频。\n排查：用 Tailscale IP 加实际端口确认可达；未自动识别时检查服务类型、端口和访问策略。MeshArc 不替你安装媒体服务器，也不代填媒体密码。"
+      "value": "1. 在电脑或 NAS 启动 Jellyfin、Emby 或 Plex，并确认允许局域网/远程访问。\n2. 手机安装 HosPlayer，并与服务端连接同一 tailnet。\n3. 在主页打开设备详情，点击已识别的媒体服务直接跳转播放。\n\n提示：首次进入请在播放器内登录你的媒体库账号。"
     },
     {
       "name": "feature_guide_streaming_title",
@@ -2844,7 +2848,7 @@
     },
     {
       "name": "feature_guide_streaming_body",
-      "value": "1. 在电脑安装并配置 Sunshine，先确认主机上的游戏和编码能正常运行。\n2. 两端连接 tailnet，并允许 Sunshine 所需端口。手机侧需兼容的 Moonlight 客户端，在其中添加电脑 Tailscale IP 并完成 PIN 配对。\n确认：以串流客户端实际成功连接为准，设备在线或 Sunshine 探测成功不等于已经可以串流。\n一键串流需要支持 MeshArc 联动协议的 MoonlightOH 版本；旧版本可复制主机地址手动添加。已添加的同一主机按 UUID 复用并保留配对。直连使用用户码率上限，中继使用较低上限并启用会话内自适应码率；可在提示中选择原有配置。"
+      "value": "1. 在电脑启动 Sunshine，手机安装 MoonlightOH 客户端。\n2. 两端连接同一 tailnet，首次使用完成 PIN 码配对。\n3. 在设备详情点击桌面串流一键拉起；中继连接时建议选用低码率配置。\n\n提示：旧版客户端若不支持一键拉起，可复制 Tailscale IP 手动添加主机。"
     },
     {
       "name": "feature_guide_security_title",
@@ -2852,7 +2856,7 @@
     },
     {
       "name": "feature_guide_security_body",
-      "value": "1. 先在系统中设置锁屏密码或生物识别。\n2. MeshArc → 设置 → 安全，按需要开启应用锁或 Taildrive 文件夹锁，并完成系统身份验证。\n3. 再次进入受保护内容时按系统提示解锁；关闭功能仍按界面要求验证。\n确认：受保护页面触发系统认证。无需修改 config。\n注意：这只保护通过本机 MeshArc 查看内容，不改变远端共享权限，不是文件加密；Taildrive 读写权限仍由服务端和 tailnet 管理员决定。"
+      "value": "1. 确保已在系统设置中开启锁屏密码、指纹或面容识别。\n2. 前往「设置 → 安全」，开启「应用锁」或「Taildrive 文件夹锁」。\n3. 验证系统身份后即刻生效，再次进入受保护内容时需验证解锁。\n\n提示：锁定仅保护本机访问，不改变远端设备的共享权限。"
     },
     {
       "name": "feature_guide_appearance_title",
@@ -2860,15 +2864,15 @@
     },
     {
       "name": "feature_guide_appearance_body",
-      "value": "开启位置：MeshArc → 设置 → 外观与导航 / 存储与缓存。\n1. 在外观页面选择背景、沉浸式材质和动画参数，均可直接通过界面调整，无需 config。\n2. 在存储页面查看空间占用，仅在没有相关传输或预览任务时清理临时缓存。\n确认：设置在界面中生效；部分系统材质效果需要真机支持。\n注意：外观选项不改变网络权限或功能开启状态；清理本机临时缓存不等于删除远端 Taildrive 文件。"
+      "value": "1. 在「设置 → 外观与导航」调整背景图片、沉浸材质、主页布局与动效风格。\n2. 在「设置 → 存储与缓存」查看空间占用，按需清理预览缓存或已接收文件。\n3. 所有界面与导航偏好即时生效。\n\n提示：清理本机缓存不会影响远端共享文件夹中的内容。"
     },
     {
       "name": "feature_guide_reference_hint",
-      "value": "官方开启资料：可复制网址到浏览器打开。Tailscale 管理后台：https://login.tailscale.com/admin"
+      "value": "官方文档与管理后台（长按复制链接）："
     },
     {
       "name": "feature_guide_advanced",
-      "value": "策略示例与平台命令"
+      "value": "查看策略与命令示例"
     },
     {
       "name": "feature_guide_transfer_help",
@@ -2884,15 +2888,15 @@
     },
     {
       "name": "feature_guide_transfer_error",
-      "value": "暂时无法查询设备状态，请刷新或检查连接；这不代表 Taildrop 未开启。"
+      "value": "暂时无法获取设备状态，请刷新或检查网络连接"
     },
     {
       "name": "feature_guide_taildrop_disabled",
-      "value": "后台尚未开启 Taildrop；LocalSend 可用时仍可正常使用。"
+      "value": "管理后台尚未开启 Taildrop，仍可使用 LocalSend"
     },
     {
       "name": "feature_guide_taildrop_no_targets",
-      "value": "未找到符合条件的个人 Taildrop 设备，请检查设备归属和接收端要求。"
+      "value": "暂无可用的个人 Taildrop 设备"
     },
     {
       "name": "feature_guide_taildrive_help",
@@ -2908,7 +2912,7 @@
     },
     {
       "name": "feature_guide_no_shares",
-      "value": "这里还没有可访问的共享，可检查电脑发布的文件夹和访问权限。"
+      "value": "暂无可访问的共享文件夹"
     },
     {
       "name": "feature_guide_search_empty",
@@ -3032,7 +3036,7 @@
     },
     {
       "name": "personalization_home_layout_desc",
-      "value": "选择已连接时的主页布局；紧凑布局突出连接概况，经典布局展示更多详情。"
+      "value": "紧凑布局聚焦连接状态，经典布局展示完整卡片"
     },
     {
       "name": "personalization_home_compact",
@@ -3048,7 +3052,7 @@
     },
     {
       "name": "personalization_tab_margin_desc",
-      "value": "调整页签栏与系统导航区域的距离，范围为 0–100 vp。"
+      "value": "调整底部页签栏的高度位置"
     },
     {
       "name": "personalization_save_failed",
@@ -3072,15 +3076,15 @@
     },
     {
       "name": "native_settings_brightness_desc",
-      "value": "背景相对亮度，范围为 0–100%；只调整背景图片和沉浸色，不改变文字或屏幕亮度。"
+      "value": "仅调节背景图与沉浸色明暗，不影响文字清晰度"
     },
     {
       "name": "native_settings_brightness_inactive_desc",
-      "value": "选择背景图片或开启沉浸色后，可调整 0–100% 的背景相对亮度。"
+      "value": "设置背景图片或开启沉浸取色后可调节明暗"
     },
     {
       "name": "native_settings_animation_scale_desc",
-      "value": "滑块使用 0–100% 的相对强度；数值越高，动画越久、运动幅度越大或弹性阻尼越强。手动调整后使用自定义参数。"
+      "value": "拖动滑块微调动效节奏，或直接选择下方预设风格"
     },
     {
       "name": "control_server_manage",
@@ -3109,7 +3113,7 @@
     {"name": "feedback_email_prepared", "value": "诊断附件已准备，请在邮件中检查后发送。"},
     {"name": "settings_dns_title", "value": "DNS"},
     {"name": "setting_dns_override", "value": "自定义 DNS"},
-    {"name": "setting_dns_override_description", "value": "作为默认上游；打开「使用 MagicDNS」时保留设备名解析与分域规则。重新连接后生效"},
+    {"name": "setting_dns_override_description", "value": "自定义上游 DNS；与 MagicDNS 同时开启时保留设备名解析，重连后生效"},
     {"name": "setting_dns_primary", "value": "DNS 服务器"},
     {"name": "setting_dns_primary_placeholder", "value": "IPv4 或 IPv6 地址"},
     {"name": "setting_dns_secondary", "value": "另一 DNS 服务器（可选）"},
@@ -3128,6 +3132,7 @@
     {"name": "background_running_builtin_title", "value": "自动后台保护"},
     {"name": "background_running_builtin_body", "value": "连接期间自动保持在线，日常使用无需开启下方选项"},
     {"name": "background_running_experiments_header", "value": "增强保活"},
+    {"name": "home_connection_optimization", "value": "连接优化"},
     {"name": "background_running_pip", "value": "画中画小窗"},
     {"name": "background_running_pip_detail", "value": "悬浮显示实时网速"},
     {"name": "background_running_audio", "value": "静音音频"},
@@ -3141,7 +3146,6 @@
     {"name": "background_running_note_policy", "value": "系统仍会按需管理后台资源。"},
     {"name": "background_running_tips", "value": "增强选项仅本次运行有效，重启后自动关闭，开启后可能增加耗电。"},
     {"name": "background_running_error", "value": "未能开启，请检查系统设置后重试（%s）"},
-    {"name": "home_connection_optimization", "value": "连接优化"},
     {"name": "exit_node_status_none", "value": "未使用出口节点"},
     {"name": "exit_node_selected", "value": "已选择：%s"},
     {"name": "exit_node_list_unavailable", "value": "出口节点列表暂不可用"},

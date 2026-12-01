@@ -56,15 +56,25 @@ test('Taildrive example is read-only for one user, one share and their own devic
 });
 
 test('policy tutorial explains merging, identity replacement and unsupported shortcuts', () => {
-  const en = locales[0].find(item => item.name === 'feature_guide_taildrive_body').value;
-  const zh = locales[1].find(item => item.name === 'feature_guide_taildrive_body').value;
+  const en = ['feature_guide_taildrive_body', 'feature_guide_policy_hint', 'feature_guide_commands_hint']
+    .map(name => locales[0].find(item => item.name === name).value).join('\n');
+  const zh = ['feature_guide_taildrive_body', 'feature_guide_policy_hint', 'feature_guide_commands_hint']
+    .map(name => locales[1].find(item => item.name === name).value).join('\n');
+  assert.match(en, /you@example\.com/);
   assert.match(en, /Preserve your existing policy/);
   assert.match(en, /duplicate top-level keys/);
   assert.match(en, /Tagged NAS/);
-  assert.match(zh, /不要整份替换/);
-  assert.match(zh, /换成后台自己的登录身份/);
-  assert.match(zh, /不是在手机或后台执行/);
+  assert.match(en, /not on this phone/);
+  assert.match(zh, /you@example\.com/);
+  assert.match(zh, /请勿整份替换原策略/);
+  assert.match(zh, /不是在手机执行/);
   assert.match(zh, /只读示例下上传、删除/);
+  for (const id of ids) {
+    const enBody = locales[0].find(item => item.name === 'feature_guide_' + id + '_body').value;
+    const zhBody = locales[1].find(item => item.name === 'feature_guide_' + id + '_body').value;
+    assert.ok(enBody.length <= 380, `en ${id} body too long (${enBody.length})`);
+    assert.ok(zhBody.length <= 220, `zh ${id} body too long (${zhBody.length})`);
+  }
 });
 
 test('full guide is in Settings help, not About, and retains back navigation', () => {

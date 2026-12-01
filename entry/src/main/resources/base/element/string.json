@@ -8,7 +8,7 @@
     },
     {
       "name": "setting_tailnet_dns_description",
-      "value": "Resolve tailnet device names and apply your network DNS rules. Change while disconnected; applies on the next connection."
+      "value": "Resolve device names and apply tailnet DNS rules. Edit while disconnected."
     },
     {
       "name": "device_detail_service_timeout",
@@ -2768,19 +2768,23 @@
     },
     {
       "name": "feature_guide_title",
-      "value": "Feature setup guide"
+      "value": "User guide"
+    },
+    {
+      "name": "feature_guide_summary",
+      "value": "Connection, sharing, routing & streaming"
     },
     {
       "name": "feature_guide_intro",
-      "value": "Tap a feature to view its setup steps and checks. Most options use a switch; policy examples are only needed for advanced remote sharing. MeshArc does not change your tailnet policy for you. Never replace an existing policy with an example; ask your administrator if unsure."
+      "value": "Quick setup steps by feature."
     },
     {
       "name": "feature_guide_policy_hint",
-      "value": "Read-only policy example: replace the identity and merge into existing arrays. Long-press → Select all → Copy. Only the docs share on your own untagged devices is allowed."
+      "value": "Replace you@example.com with your identity and merge into existing nodeAttrs and grants arrays. Preserve your existing policy without duplicate top-level keys (Tagged NAS devices need a separate rule)."
     },
     {
       "name": "feature_guide_commands_hint",
-      "value": "Run on the remote computer, not on this phone. Replace the sample folder/subnet first. Long-press and copy only the command for your platform, not the headings or other platforms."
+      "value": "Run on the remote computer (not on this phone) after replacing the sample folder or subnet:"
     },
     {
       "name": "feature_guide_connect_title",
@@ -2788,7 +2792,7 @@
     },
     {
       "name": "feature_guide_connect_body",
-      "value": "1. Install Tailscale on your computer, NAS or server and join the same tailnet.\n2. Sign in with MeshArc, connect and allow the system VPN request.\n3. Select an online device on Home and copy its Tailscale IP (usually 100.x.x.x) into the service client.\nCheck: both devices are online and the remote service is running. No config editing is needed.\nIf unavailable: disconnect other system VPNs and ask an admin to approve the device in Machines if required. The Use MagicDNS switch is on by default. If MagicDNS is enabled on your tailnet, copy the device name from its details; otherwise, use its IP address. Reconnect manually after a restart."
+      "value": "1. Install Tailscale on your computer or NAS and sign in to the same tailnet.\n2. Sign in on MeshArc, tap Connect, and allow the system VPN prompt.\n3. Tap an online device on Home to copy its IP or MagicDNS name.\n\nTip: The Use MagicDNS switch is on by default; if background cleanup interrupts your connection, enable an extra option in Settings → Background running."
     },
     {
       "name": "feature_guide_taildrop_title",
@@ -2796,7 +2800,7 @@
     },
     {
       "name": "feature_guide_taildrop_body",
-      "value": "Enable in the Tailscale admin console → Settings → General → Send Files (Taildrop).\n1. An Owner or Admin enables Send Files; no policy editing is required.\n2. Connect both devices with the same user account and run a Taildrop-capable receiver. Tagged devices and devices shared by another user are not personal Taildrop targets.\n3. In MeshArc Transfer (MeshSend), select a Taildrop-ready device and choose files or photos. Save received items to Files or Photos when prompted.\nCheck: the target is Taildrop-ready and a small file arrives.\nIf unavailable: check the switch, device ownership, online status and receiver version. LocalSend availability does not imply Taildrop availability.\nPlatform note: first-time macOS use also requires Tailscale in System Settings → General → Login Items & Extensions → Sharing. Follow the official Taildrop guide for Linux/NAS file retrieval."
+      "value": "1. Enable Send Files in the admin console under Settings → General.\n2. Sign in with the same personal account on both devices.\n3. Select a device in Transfer to send files or photos, and save received items to Files or Photos.\n\nTip: Tagged or shared devices aren't eligible for personal Taildrop; on macOS, enable Tailscale under System Settings → Sharing."
     },
     {
       "name": "feature_guide_taildrive_title",
@@ -2804,7 +2808,7 @@
     },
     {
       "name": "feature_guide_taildrive_body",
-      "value": "Taildrive is separate from Taildrop: it needs policy authorization and a folder shared by a computer. MeshArc accesses remote shares; it does not publish phone folders. The official feature remains alpha.\n1. Ask an Owner, Admin or Network admin to open Access controls. Prefer the visual editor: add drive:share and drive:access under Node attributes for your user, then a tailscale.com/cap/drive application grant.\n2. The example below is read-only. Replace you@example.com with your actual policy identity. It permits only that user to read shares on their own untagged devices. If the visual editor cannot express the application grant, use JSON editor.\n3. Preserve your existing policy. Append the sample objects to existing nodeAttrs and grants arrays, creating an array only if absent. Do not replace the whole policy, duplicate top-level keys or change source/destination to *. Validate and save. Ask your administrator if you lack edit access.\n4. Share a folder on a Windows, macOS or Linux computer running Tailscale 1.64.0+. Replace the sample path with an existing folder. Run the command on that computer, not on your phone or in the admin console.\n5. Connect MeshArc, refresh Files and open the device → share.\nCheck: docs and its files appear. Write actions are intentionally denied by the read-only example; ask an admin to change that grant from ro to rw only if writing is needed.\nIf unavailable: check the published share, both node attributes, application grant and OS folder permissions. Tagged NAS devices and cross-user sharing need a separate policy.\nComputer tip: create the folder first in your file manager. If tailscale is not found, check the client installation and CLI path; macOS can also expose File Sharing settings as documented, choose a shared folder and name the share docs."
+      "value": "1. In Access controls, grant your account drive:share, drive:access, and tailscale.com/cap/drive.\n2. Share a local folder from a computer running Tailscale 1.64+.\n3. Open Files in MeshArc and browse by device → share.\n\nTip: The sample policy is read-only (ro); change it to rw if you need to upload or edit files."
     },
     {
       "name": "feature_guide_localsend_title",
@@ -2812,7 +2816,7 @@
     },
     {
       "name": "feature_guide_localsend_body",
-      "value": "1. Open LocalSend or a compatible receiver such as JieChuan, keep its receiving service running and allow network access. No Taildrop switch or Taildrive policy is required.\n2. For remote transfers, connect both devices to the same tailnet and allow the receiver service in its policy. On a LAN, permit discovery and the receiving port.\n3. Check LocalSend status in MeshArc Transfer, select an available target and choose LocalSend if both protocols are offered.\n4. Accept on the receiving device. If its port was changed, enter the actual value in the target port settings (commonly 53317 by default).\nCheck: LocalSend is available and a file arrives.\nIf unavailable: check the running receiver, firewall, network permission and port. Its status and switches are independent of Taildrop."
+      "value": "1. Open LocalSend or JieChuan on the receiving device.\n2. Connect both devices to the same tailnet (or the same Wi-Fi on LAN).\n3. Pick the target in Transfer to send and accept on the receiver.\n\nTip: If you changed the default port (53317), update it in the device's port settings."
     },
     {
       "name": "feature_guide_exit_title",
@@ -2820,7 +2824,7 @@
     },
     {
       "name": "feature_guide_exit_body",
-      "value": "1. Connect the intended exit computer to Tailscale. Prefer Run exit node in Windows/macOS clients. On Linux, enable IP forwarding as documented before running the command below.\n2. An admin approves Use as exit node under Machines → Edit route settings and verifies your policy permits using it. Approval alone is not sufficient.\n3. In MeshArc Settings → Network & connection, select the exit node. Enable local network access if you also need your current LAN. Disconnect and reconnect if the UI requests it.\nCheck: the selected exit works as intended; select no exit node to restore normal routing.\nIf unavailable: check the node, approval, policy, IP forwarding and firewall. MeshArc uses remote exits; it does not advertise your phone as one."
+      "value": "1. Enable Run exit node on the remote computer (enable IP forwarding first on Linux).\n2. Approve the exit node in Machines → Edit route settings.\n3. Select it in Settings → Network & connection, and enable LAN access if needed.\n\nTip: Choose Not using exit node anytime to restore normal routing."
     },
     {
       "name": "feature_guide_subnet_title",
@@ -2828,7 +2832,7 @@
     },
     {
       "name": "feature_guide_subnet_body",
-      "value": "1. Install Tailscale on a computer/NAS that can reach the destination LAN and enable IP forwarding following its platform guide.\n2. Replace the example 192.168.1.0/24 with your actual destination subnet. Advertise from that router, preserving the full existing route list.\n3. An admin approves the subnet in Machines → router → Edit route settings and allows your user to reach the required destination IPs and ports.\n4. Enable Accept subnet routes in MeshArc Settings → Network & connection, connect and use the LAN device’s original IP.\nCheck: an authorized LAN service is reachable.\nIf unavailable: check overlapping subnets, approval, policy, forwarding and the target firewall. LAN devices do not each need Tailscale, but approval does not grant unrestricted LAN access."
+      "value": "1. Enable IP forwarding on a LAN computer or NAS and advertise the target subnet.\n2. Approve the subnet in Machines → Edit route settings.\n3. Turn on Accept subnet routes in Settings → Network & connection to reach LAN IPs directly.\n\nTip: Avoid subnets that overlap with your current local Wi-Fi."
     },
     {
       "name": "feature_guide_media_title",
@@ -2836,7 +2840,7 @@
     },
     {
       "name": "feature_guide_media_body",
-      "value": "1. Install and start Jellyfin, Emby or Plex on a computer/NAS and verify its library and account locally.\n2. Connect the server and phone to the same tailnet. Check listening addresses, actual ports and firewall; a localhost-only service is not remotely accessible. Taildrop/Taildrive permissions are unrelated.\n3. Install a compatible HosPlayer, select a discovered media service in MeshArc device details and open the player. Sign in to your media account there.\nCheck: a library opens and a test video plays.\nIf unavailable: check the Tailscale IP, port, service type and access policy. MeshArc does not install a media server or enter media passwords for you."
+      "value": "1. Start Jellyfin, Emby, or Plex on your computer or NAS with remote access enabled.\n2. Install HosPlayer on this device and join the same tailnet.\n3. Open device details on Home and tap the detected media service to launch.\n\nTip: Sign in to your media library inside HosPlayer on first use."
     },
     {
       "name": "feature_guide_streaming_title",
@@ -2844,7 +2848,7 @@
     },
     {
       "name": "feature_guide_streaming_body",
-      "value": "1. Install and configure Sunshine on the computer and verify its games and encoder locally.\n2. Connect both ends to the tailnet and permit Sunshine’s required ports. Use a compatible Moonlight client on the phone, add the computer’s Tailscale IP and complete PIN pairing.\nCheck: a real streaming session succeeds; an online device or successful Sunshine probe is not proof of streaming.\nOne-tap streaming requires a MoonlightOH build supporting the MeshArc launch contract. With older builds, copy the host address and add it manually. Existing hosts are reused by UUID with pairing preserved. Direct connections retain the user bitrate limit; relay sessions use lower limits with adaptive bitrate. The prompt also allows keeping the original configuration."
+      "value": "1. Start Sunshine on your computer and install MoonlightOH on this device.\n2. Connect both to the same tailnet and complete PIN pairing.\n3. Launch streaming from device details; choose the lower-bitrate profile when on relay.\n\nTip: One-tap launch requires a MoonlightOH build supporting the MeshArc launch contract; on older builds, copy the host address and add it manually."
     },
     {
       "name": "feature_guide_security_title",
@@ -2852,7 +2856,7 @@
     },
     {
       "name": "feature_guide_security_body",
-      "value": "1. Configure a screen lock or biometrics in system settings.\n2. In MeshArc Settings → Security, enable app lock or Taildrive folder lock and complete system authentication.\n3. Authenticate when entering protected content again; follow the UI authentication requirement when disabling protection.\nCheck: protected content triggers system authentication. No config editing is needed.\nThis protects access through MeshArc on this device. It is not file encryption and does not change remote permissions; server and tailnet policy still govern reading and writing."
+      "value": "1. Set up a system passcode or biometrics on your device.\n2. Enable App lock or Taildrive folder lock in Settings → Security.\n3. Authenticate once to activate; protected views will require unlock on entry.\n\nTip: Locking protects local app access without changing remote share permissions."
     },
     {
       "name": "feature_guide_appearance_title",
@@ -2860,15 +2864,15 @@
     },
     {
       "name": "feature_guide_appearance_body",
-      "value": "Open MeshArc Settings → Appearance & navigation / Storage & cache.\n1. Adjust background, immersive material and animation directly in the UI. No config is needed.\n2. Inspect storage usage and clear temporary cache only when related transfers or previews are inactive.\nCheck: settings take effect in the UI; some material effects require device support.\nAppearance settings do not enable network features or change permissions. Clearing local temporary cache does not delete remote Taildrive files."
+      "value": "1. Customize background, material level, home layout, and motion in Settings → Appearance & navigation.\n2. View storage usage and clear temporary cache in Settings → Storage & cache.\n3. Visual preferences take effect immediately.\n\nTip: Clearing local cache never deletes files on remote Taildrive shares."
     },
     {
       "name": "feature_guide_reference_hint",
-      "value": "Official setup reference. Copy the URL to open it in your browser. Admin console: https://login.tailscale.com/admin"
+      "value": "Official docs & admin console (long-press to copy):"
     },
     {
       "name": "feature_guide_advanced",
-      "value": "Policy examples & platform commands"
+      "value": "View policy & CLI examples"
     },
     {
       "name": "feature_guide_transfer_help",
@@ -2884,15 +2888,15 @@
     },
     {
       "name": "feature_guide_transfer_error",
-      "value": "Device availability could not be checked. Refresh or check the connection; this does not mean Taildrop is disabled."
+      "value": "Couldn't check device status. Refresh or check your connection."
     },
     {
       "name": "feature_guide_taildrop_disabled",
-      "value": "Taildrop is disabled in the admin console. LocalSend can still be used when available."
+      "value": "Taildrop isn't enabled yet. You can still use LocalSend."
     },
     {
       "name": "feature_guide_taildrop_no_targets",
-      "value": "No eligible personal Taildrop devices were found. Check device ownership and receiver requirements."
+      "value": "No personal Taildrop devices available"
     },
     {
       "name": "feature_guide_taildrive_help",
@@ -2908,7 +2912,7 @@
     },
     {
       "name": "feature_guide_no_shares",
-      "value": "No accessible shares were found here. Check the computer’s published folders and access permissions."
+      "value": "No shared folders available"
     },
     {
       "name": "feature_guide_search_empty",
@@ -3032,7 +3036,7 @@
     },
     {
       "name": "personalization_home_layout_desc",
-      "value": "Choose the connected home layout. Compact puts the connection summary first; Classic shows more detail."
+      "value": "Compact highlights connection status; Classic shows full cards."
     },
     {
       "name": "personalization_home_compact",
@@ -3048,7 +3052,7 @@
     },
     {
       "name": "personalization_tab_margin_desc",
-      "value": "Distance above the system navigation area, from 0 to 100 vp."
+      "value": "Adjust the vertical position of the bottom tab bar."
     },
     {
       "name": "personalization_save_failed",
@@ -3072,15 +3076,15 @@
     },
     {
       "name": "native_settings_brightness_desc",
-      "value": "Relative background brightness, from 0 to 100%. Only the image and immersive color change; text and screen brightness stay the same."
+      "value": "Adjusts background image and tint brightness only."
     },
     {
       "name": "native_settings_brightness_inactive_desc",
-      "value": "Choose a background image or enable immersive color to adjust its relative brightness from 0 to 100%."
+      "value": "Select a background image or enable immersive tint to adjust brightness."
     },
     {
       "name": "native_settings_animation_scale_desc",
-      "value": "These sliders use a relative 0–100% scale. Higher values make animations longer, movement larger, or spring motion more restrained. Manual changes create a custom setting."
+      "value": "Fine-tune motion feel with the sliders, or pick a preset below."
     },
     {
       "name": "control_server_manage",
@@ -3109,7 +3113,7 @@
     {"name": "feedback_email_prepared", "value": "Diagnostic attachment prepared. Review the email before sending."},
     {"name": "settings_dns_title", "value": "DNS"},
     {"name": "setting_dns_override", "value": "Custom DNS"},
-    {"name": "setting_dns_override_description", "value": "Default upstreams. Use MagicDNS preserves device-name resolution and split DNS rules. Changes apply after reconnecting."},
+    {"name": "setting_dns_override_description", "value": "Custom upstream DNS. Keeps device-name resolution when MagicDNS is on; reconnect to apply."},
     {"name": "setting_dns_primary", "value": "DNS server"},
     {"name": "setting_dns_primary_placeholder", "value": "IPv4 or IPv6 address"},
     {"name": "setting_dns_secondary", "value": "Additional DNS server (optional)"},
@@ -3128,6 +3132,7 @@
     {"name": "background_running_builtin_title", "value": "Automatic protection"},
     {"name": "background_running_builtin_body", "value": "Keeps VPN active while connected. Everyday use needs no extra setup."},
     {"name": "background_running_experiments_header", "value": "Extra keep-alive"},
+    {"name": "home_connection_optimization", "value": "Connection optimization"},
     {"name": "background_running_pip", "value": "Picture-in-Picture"},
     {"name": "background_running_pip_detail", "value": "Show live speed in a floating window"},
     {"name": "background_running_audio", "value": "Silent audio"},
@@ -3141,7 +3146,6 @@
     {"name": "background_running_note_policy", "value": "System power policies still apply."},
     {"name": "background_running_tips", "value": "Applies to this session only and resets on restart. May use more battery."},
     {"name": "background_running_error", "value": "Couldn't turn this on. Check system settings (%s)"},
-    {"name": "home_connection_optimization", "value": "Connection optimization"},
     {"name": "exit_node_status_none", "value": "Not using exit node"},
     {"name": "exit_node_selected", "value": "Selected: %s"},
     {"name": "exit_node_list_unavailable", "value": "Exit node list unavailable"},

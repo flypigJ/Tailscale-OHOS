@@ -25,7 +25,8 @@ export struct FeatureSetupDialog {
         .onClick(() => this.controller?.close())
     }
     .width('100%')
-    .height('100%')
+    .height('78%')
+    .constraintSize({ maxWidth: 520 })
     .padding({ top: 20, bottom: 12 })
     .id('feature-guide-dialog')
   }
@@ -89,6 +90,15 @@ export struct FeatureSetupGuide {
     Column({ space: 0 }) {
       Button({ type: ButtonType.Normal, stateEffect: true }) {
         Row({ space: 12 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph(section.icon)
+              .fontSize(UiTokens.ICON_LIST_LEADING)
+              .fontColor([$r('app.color.emphasize')])
+          }
+          .width(UiTokens.ICON_LIST_CONTAINER)
+          .height(UiTokens.ICON_LIST_CONTAINER)
+          .borderRadius(UiTokens.ICON_LIST_CONTAINER_RADIUS)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           Text(section.title)
             .fontSize(UiTokens.SECTION_TITLE_SIZE)
             .fontWeight(FontWeight.Medium)
@@ -111,10 +121,13 @@ export struct FeatureSetupGuide {
           this.expandedSection = this.expandedSection === section.id ? '' : section.id;
         })
       if (this.expandedSection === section.id) {
+        Divider()
+          .color($r('sys.color.comp_divider'))
+          .margin({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
         Column({ space: UiTokens.GROUP_GAP }) {
           Text(section.body)
             .fontSize(UiTokens.BODY_SIZE)
-            .lineHeight(24)
+            .lineHeight(23)
             .fontColor($r('sys.color.font_primary'))
             .copyOption(CopyOptions.LocalDevice)
             .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
@@ -146,7 +159,7 @@ export struct FeatureSetupGuide {
           }
         }
           .width('100%')
-          .padding({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING, bottom: 16 })
+          .padding({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING, top: 14, bottom: 16 })
       }
     }
       .width('100%')
@@ -157,11 +170,6 @@ export struct FeatureSetupGuide {
   build() {
     Scroll(this.contentScroller) {
       Column({ space: UiTokens.GROUP_GAP }) {
-        Text($r('app.string.feature_guide_intro'))
-          .fontSize(UiTokens.BODY_SIZE)
-          .lineHeight(24)
-          .fontColor($r('sys.color.font_secondary'))
-          .width('100%')
         ForEach(this.visibleSections(), (section: FeatureGuideSection) => {
           this.FeatureCard(section)
         }, (section: FeatureGuideSection) => section.id)
@@ -174,6 +182,7 @@ export struct FeatureSetupGuide {
       .height('100%')
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(BarState.Auto)
+      .align(Alignment.Top)
       .id('feature-setup-guide')
   }
 }
