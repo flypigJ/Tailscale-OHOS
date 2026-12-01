@@ -551,9 +551,6 @@ test('PRIVACY_WINDOW permission contract and WindowEnvironment.setPrivacyMode sa
   const manifest = JSON.parse(readRepoFile('entry/src/main/module.json5')).module;
   const permissionNames = manifest.requestPermissions.map(item => item.name);
   assert.ok(permissionNames.includes('ohos.permission.PRIVACY_WINDOW'));
-  // Exclusion rule: backgroundModes and APPROXIMATELY_LOCATION remain untouched.
-  assert.deepEqual(manifest.abilities[0].backgroundModes, ['dataTransfer', 'location', 'audioPlayback']);
-  assert.ok(permissionNames.includes('ohos.permission.APPROXIMATELY_LOCATION'));
 
   const calls = [];
   let modeBehavior = 'ok';

@@ -13,9 +13,17 @@ const trafficJs = ['HomeReadOnlyGateway.ets', 'PipTrafficHistory.ets'].map(file 
   stripEtsModuleSyntax(readFileSync(new URL(file, serviceDir), 'utf8'))).join('\n');
 const settingsSource = readFileSync(new URL('../entry/src/main/ets/components/BackgroundRunningSettings.ets', import.meta.url), 'utf8');
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const modes = ['pip', 'audio', 'download'];
+
+test('background-running settings do not offer or request location access', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')).module;
+  assert.deepEqual(manifest.abilities[0].backgroundModes, ['dataTransfer', 'audioPlayback']);
+  assert.ok(manifest.requestPermissions.every(permission => !permission.name.includes('LOCATION')));
+  assert.doesNotMatch(settingsSource, /background_running_location|mode:\s*'location'/);
+});
 
 function fixture() {
-  const f = { tasks: new Map(), next: 20, stops: [], location: false, permission: 0,
+  const f = { tasks: new Map(), next: 20, stops: [],
     rendererEvents: new Map(), pipEvents: new Map(), published: [], earlyCancel: false,
     audioStarted: 0, audioReleased: 0, audioSessions: [], audioDeactivated: 0,
     downloadStarted: 0, downloadStopped: 0, failAudio: false, failRelease: false,
@@ -55,7 +63,7 @@ function fixture() {
     },
     backgroundTaskManager: {
       ContinuousTaskRequest: class {},
-      BackgroundTaskMode: { MODE_LOCATION: 4, MODE_AUDIO_PLAYBACK: 2, MODE_DATA_TRANSFER: 1 },
+      BackgroundTaskMode: { MODE_AUDIO_PLAYBACK: 2, MODE_DATA_TRANSFER: 1 },
       BackgroundTaskSubmode: { SUBMODE_NORMAL_NOTIFICATION: 2, SUBMODE_LIVE_VIEW_NOTIFICATION: 3 },
       on: (_name, cb) => { f.cancel = cb; }, off() {},
       startBackgroundRunning: async (_context, request) => {
@@ -71,10 +79,6 @@ function fixture() {
     },
     wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 },
       getWantAgent: async () => ({}) },
-    abilityAccessCtrl: { createAtManager: () => ({ requestPermissionsFromUser: async () => ({ authResults: [f.permission] }) }) },
-    geoLocationManager: { isLocationEnabled: () => true,
-      LocationRequestPriority: { LOW_POWER: 1 }, LocationRequestScenario: { UNSET: 0 },
-      on: () => { f.location = true; }, off: () => { f.location = false; } },
     audio: {
       AudioSamplingRate: { SAMPLE_RATE_48000: 48000 }, AudioChannel: { CHANNEL_2: 2 },
       AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 1 }, AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
@@ -120,7 +124,7 @@ function createSettingsHarness(f) {
     .replace(/@Prop\s+/g, '')
     .replace(/@State\s+/g, '') + '\n}';
   const logicJs = stripTypeScriptTypes(logicTs);
-  const rendered = { location: false, pip: false, audio: false, download: false };
+  const rendered = { pip: false, audio: false, download: false };
   const box = {
     ExperimentalBackgroundService: { instance: () => f.service },
     Scroller: class {},
@@ -134,7 +138,7 @@ function createSettingsHarness(f) {
   // Mirror ArkUI Toggle(isOn) reconciliation: if @State disagrees with the native
   // switch after a render frame, ArkUI snaps Toggle back and queues onChange(stateVal).
   const reconcile = () => {
-    for (const mode of ['location', 'pip', 'audio', 'download']) {
+    for (const mode of modes) {
       const stateVal = component.modeEnabled(mode);
       if (rendered[mode] !== stateVal) {
         rendered[mode] = stateVal;
@@ -154,19 +158,10 @@ function createSettingsHarness(f) {
   return { component, rendered, userTap };
 }
 
-test('all four experimental controls default to off without starting any resource', () => {
+test('experimental controls default to off without starting any resource', () => {
   const f = fixture();
-  for (const mode of ['location', 'pip', 'audio', 'download']) assert.equal(f.service.isActive(mode), false);
+  for (const mode of modes) assert.equal(f.service.isActive(mode), false);
   assert.equal(f.tasks.size, 0); assert.equal(f.audioStarted, 0); assert.equal(f.downloadStarted, 0);
-});
-
-test('location permission denial leaves no background task, and accepted location cleans up its own task', async () => {
-  const f = fixture(); f.permission = -1; await f.set('location', true);
-  assert.equal(f.service.isActive('location'), false); assert.equal(f.tasks.size, 0);
-  assert.equal(f.service.lastError(), 201);
-  f.permission = 0; await f.set('location', true); assert.equal(f.location, true);
-  const id = [...f.tasks.keys()][0]; await f.set('location', false);
-  assert.equal(f.location, false); assert.deepEqual(f.stops, [id]);
 });
 
 test('audio uses navigation usage with concurrent session, writes silent frames, and releases on stop', async () => {
@@ -196,11 +191,11 @@ test('failed cleanup remains visible and can be retried', async () => {
 });
 
 test('system cancellation stops the matching experiment and leaves other experiments and VPN task untouched', async () => {
-  const f = fixture(); await f.set('location', true); await f.set('audio', true);
+  const f = fixture(); await f.set('download', true); await f.set('audio', true);
   f.cancel({ id: 99999, reason: 1 }); await flush(); assert.equal(f.tasks.size, 2);
-  const [locationId, audioId] = [...f.tasks.keys()]; f.tasks.delete(locationId);
-  f.cancel({ id: locationId, reason: 1 }); await flush();
-  assert.equal(f.service.isActive('location'), false); assert.equal(f.service.isActive('audio'), true);
+  const [downloadId, audioId] = [...f.tasks.keys()]; f.tasks.delete(downloadId);
+  f.cancel({ id: downloadId, reason: 1 }); await flush();
+  assert.equal(f.service.isActive('download'), false); assert.equal(f.service.isActive('audio'), true);
   assert.equal(f.tasks.has(audioId), true); assert.equal(f.stops.length, 0);
 });
 
@@ -279,13 +274,13 @@ test('download notification failure logs warning without cancelling active downl
 test('download notification reflects received bytes and shutdown cleans every owned experiment', async () => {
   const f = fixture(); await f.set('download', true); f.progress(8192); await flush();
   assert.equal(f.published.length, 1); assert.equal(f.published[0].content.systemLiveView.text, '8192 B');
-  await f.set('location', true); await f.set('pip', true); await f.set('audio', true);
+  await f.set('pip', true); await f.set('audio', true);
   f.service.shutdown(); await flush();
-  for (const mode of ['location', 'pip', 'audio', 'download']) assert.equal(f.service.isActive(mode), false);
-  assert.equal(f.tasks.size, 0); assert.equal(f.location, false); assert.equal(f.pipActive, false);
+  for (const mode of modes) assert.equal(f.service.isActive(mode), false);
+  assert.equal(f.tasks.size, 0); assert.equal(f.pipActive, false);
 });
 
-test('settings toggle prevents self-cancellation on fast PiP start and reverts cleanly on failed location start', async () => {
+test('settings toggle prevents self-cancellation on fast PiP start and reverts cleanly on failed audio start', async () => {
   const f = fixture();
   const h = createSettingsHarness(f);
   await h.userTap('pip');
@@ -299,11 +294,11 @@ test('settings toggle prevents self-cancellation on fast PiP start and reverts c
   assert.equal(h.component.pipEnabled, false);
   assert.equal(f.records.filter(r => r[2] === 'experiment_stopped_pip').length, 1);
 
-  f.permission = -1;
-  await h.userTap('location');
-  assert.equal(f.service.isActive('location'), false);
-  assert.equal(h.component.locationEnabled, false);
-  assert.equal(h.rendered.location, false);
+  f.failAudio = true;
+  await h.userTap('audio');
+  assert.equal(f.service.isActive('audio'), false);
+  assert.equal(h.component.audioEnabled, false);
+  assert.equal(h.rendered.audio, false);
   assert.equal(h.component.errorCode, 201);
 });
 
@@ -314,11 +309,11 @@ test('ModeRow uses single object-literal pass-by-reference and every mode turns 
   assert.match(settingsSource, /LightAppearance\.control\(\$\$\.glowLevel\)/);
   assert.doesNotMatch(settingsSource, /this\.ModeRow\(\s*['"]/);
   const objectCalls = settingsSource.match(/this\.ModeRow\(\{/g) ?? [];
-  assert.equal(objectCalls.length, 4);
+  assert.equal(objectCalls.length, modes.length);
 
   const f = fixture();
   const h = createSettingsHarness(f);
-  for (const mode of ['location', 'pip', 'audio', 'download']) {
+  for (const mode of modes) {
     await h.userTap(mode);
     assert.equal(f.service.isActive(mode), true, `${mode} should stay active after first tap`);
     assert.equal(h.component.modeEnabled(mode), true);

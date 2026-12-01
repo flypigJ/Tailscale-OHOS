@@ -21,7 +21,6 @@ export struct BackgroundRunningSettings {
   @Prop glowLevel: number = 3;
   @Prop canvasBackground: ResourceColor = $r('sys.color.background_secondary');
   @Prop groupBackground: ResourceColor = $r('sys.color.comp_background_primary');
-  @State locationEnabled: boolean = false;
   @State pipEnabled: boolean = false;
   @State audioEnabled: boolean = false;
   @State downloadEnabled: boolean = false;
@@ -38,15 +37,13 @@ export struct BackgroundRunningSettings {
   aboutToDisappear(): void { this.service.unsubscribe(this.changed); }
 
   private modeEnabled(mode: ExperimentalBackgroundMode): boolean {
-    if (mode === 'location') return this.locationEnabled;
     if (mode === 'pip') return this.pipEnabled;
     if (mode === 'audio') return this.audioEnabled;
     return this.downloadEnabled;
   }
 
   private setModeEnabled(mode: ExperimentalBackgroundMode, value: boolean): void {
-    if (mode === 'location') this.locationEnabled = value;
-    else if (mode === 'pip') this.pipEnabled = value;
+    if (mode === 'pip') this.pipEnabled = value;
     else if (mode === 'audio') this.audioEnabled = value;
     else this.downloadEnabled = value;
   }
@@ -57,7 +54,6 @@ export struct BackgroundRunningSettings {
   }
 
   private refresh(): void {
-    this.locationEnabled = this.service.isActive('location');
     this.pipEnabled = this.service.isActive('pip');
     this.audioEnabled = this.service.isActive('audio');
     this.downloadEnabled = this.service.isActive('download');
@@ -80,6 +76,49 @@ export struct BackgroundRunningSettings {
   }
 
   @Builder
+  private BuiltInProtectionCard() {
+    Row({ space: 12 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(UiTokens.ICON_LIST_LEADING)
+          .fontColor([$r('app.color.emphasize')])
+      }
+      .width(UiTokens.ICON_LIST_CONTAINER)
+      .height(UiTokens.ICON_LIST_CONTAINER)
+      .borderRadius(UiTokens.ICON_LIST_CONTAINER_RADIUS)
+      .backgroundColor($r('sys.color.comp_background_tertiary'))
+
+      Column({ space: 4 }) {
+        Text($r('app.string.background_running_builtin_title'))
+          .fontSize(UiTokens.BODY_SIZE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('sys.color.font_primary'))
+        Text($r('app.string.background_running_builtin_body'))
+          .fontSize(UiTokens.CAPTION_SIZE)
+          .lineHeight(18)
+          .fontColor($r('sys.color.font_secondary'))
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .alignItems(VerticalAlign.Center)
+    .width('100%')
+    .padding(UiTokens.CARD_PADDING)
+    .backgroundColor(this.groupBackground)
+    .borderRadius(UiTokens.CARD_RADIUS)
+  }
+
+  @Builder
+  private SectionHeader(title: Resource) {
+    Text(title)
+      .fontSize(UiTokens.SECTION_TITLE_SIZE)
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('sys.color.font_primary'))
+      .width('100%')
+      .padding({ top: 4, bottom: 2 })
+  }
+
+  @Builder
   private ModeRow($$: BackgroundModeRowData) {
     Row({ space: 12 }) {
       Stack({ alignContent: Alignment.Center }) {
@@ -98,6 +137,7 @@ export struct BackgroundRunningSettings {
           .fontColor($r('sys.color.font_primary'))
         Text($$.detail)
           .fontSize(UiTokens.CAPTION_SIZE)
+          .lineHeight(18)
           .fontColor($r('sys.color.font_secondary'))
       }
       .alignItems(HorizontalAlign.Start)
@@ -117,18 +157,12 @@ export struct BackgroundRunningSettings {
 
   build() {
     Scroll(this.contentScroller) {
-      Column({ space: 16 }) {
+      Column({ space: UiTokens.GROUP_GAP }) {
+        this.BuiltInProtectionCard()
+
+        this.SectionHeader($r('app.string.background_running_experiments_header'))
+
         Column() {
-          this.ModeRow({
-            mode: 'location',
-            title: $r('app.string.background_running_location'),
-            detail: $r('app.string.background_running_location_detail'),
-            icon: $r('sys.symbol.connection'),
-            isOn: this.locationEnabled,
-            busy: this.busy,
-            glowLevel: this.glowLevel
-          })
-          Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.ModeRow({
             mode: 'pip',
             title: $r('app.string.background_running_pip'),
@@ -167,6 +201,7 @@ export struct BackgroundRunningSettings {
           Column() {
             Text($r('app.string.background_running_error', this.errorCode.toString()))
               .fontSize(UiTokens.CAPTION_SIZE)
+              .lineHeight(19)
               .fontColor($r('sys.color.warning'))
               .width('100%')
           }
@@ -179,9 +214,10 @@ export struct BackgroundRunningSettings {
 
         Text($r('app.string.background_running_tips'))
           .fontSize(UiTokens.CAPTION_SIZE)
-          .lineHeight(22)
+          .lineHeight(18)
           .fontColor($r('sys.color.font_secondary'))
           .width('100%')
+          .padding({ left: 4, right: 4 })
       }
       .width('100%')
       .constraintSize({ maxWidth: ResponsiveLayout.SETTINGS_CONTENT_MAX_WIDTH })
@@ -193,7 +229,7 @@ export struct BackgroundRunningSettings {
     .backgroundColor(this.canvasBackground)
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
-    .align(Alignment.TopStart)
+    .align(Alignment.Top)
     .id('background-running-settings')
   }
 }

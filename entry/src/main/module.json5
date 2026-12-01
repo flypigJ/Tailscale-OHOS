@@ -31,7 +31,6 @@
         "exported": true,
         "backgroundModes": [
           "dataTransfer",
-          "location",
           "audioPlayback"
         ],
         "skills": [
@@ -81,11 +80,6 @@
       }
     ],
     "requestPermissions": [
-      {
-        "name": "ohos.permission.APPROXIMATELY_LOCATION",
-        "reason": "$string:background_running_location_detail",
-        "usedScene": { "abilities": ["EntryAbility"], "when": "always" }
-      },
       {
         "name": "ohos.permission.INTERNET"
       },

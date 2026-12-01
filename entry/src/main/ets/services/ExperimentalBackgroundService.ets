@@ -1,9 +1,8 @@
-import { abilityAccessCtrl, common, wantAgent, WantAgent } from '@kit.AbilityKit';
+import { common, wantAgent, WantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { PiPWindow, typeNode, UIContext } from '@kit.ArkUI';
-import { geoLocationManager } from '@kit.LocationKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { DiagnosticEventStore } from './DiagnosticEventStore';
 import { SimulatedDownload } from './SimulatedDownload';
@@ -11,7 +10,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { PipTrafficChart } from '../components/PipTrafficChart';
 import { PipTrafficHistory, PipTrafficRate } from './PipTrafficHistory';
 
-export type ExperimentalBackgroundMode = 'location' | 'pip' | 'audio' | 'download';
+export type ExperimentalBackgroundMode = 'pip' | 'audio' | 'download';
 
 /** Session-only experimental controls owned by EntryAbility, independent of settings view lifetime. */
 export class ExperimentalBackgroundService {
@@ -34,9 +33,7 @@ export class ExperimentalBackgroundService {
   private pipTrafficTimer: number = -1;
   private download: SimulatedDownload = new SimulatedDownload();
   private nextProgressMs: number = 0;
-  private locating: boolean = false;
   private errorCode: number = 0;
-  private locationCallback = (_location: geoLocationManager.Location): void => {};
 
   static instance(): ExperimentalBackgroundService { return ExperimentalBackgroundService.shared; }
 
@@ -84,7 +81,7 @@ export class ExperimentalBackgroundService {
     this.generation++;
     try { backgroundTaskManager.off('continuousTaskCancel', this.cancelCallback); } catch (_error) {}
     void this.enqueue(async () => {
-      for (const mode of ['location', 'pip', 'audio', 'download'] as ExperimentalBackgroundMode[]) {
+      for (const mode of ['pip', 'audio', 'download'] as ExperimentalBackgroundMode[]) {
         try { await this.stopMode(mode); }
         catch (error) { this.errorCode = (error as BusinessError).code ?? -1; }
       }
@@ -124,23 +121,9 @@ export class ExperimentalBackgroundService {
       await this.startPip(context, ui);
       return;
     }
-    if (mode === 'location') {
-      if (!geoLocationManager.isLocationEnabled()) this.fail(3301100);
-      const result = await abilityAccessCtrl.createAtManager()
-        .requestPermissionsFromUser(context, ['ohos.permission.APPROXIMATELY_LOCATION']);
-      if (result.authResults[0] !== 0) this.fail(201);
-    }
-    if (this.closed) return;
     await this.startTask(context, mode);
     if (this.closed) return;
-    if (mode === 'location') {
-      geoLocationManager.on('locationChange', {
-        priority: geoLocationManager.LocationRequestPriority.LOW_POWER,
-        scenario: geoLocationManager.LocationRequestScenario.UNSET,
-        timeInterval: 30, distanceInterval: 0, maxAccuracy: 0
-      }, this.locationCallback);
-      this.locating = true;
-    } else if (mode === 'audio') {
+    if (mode === 'audio') {
       try {
         await audio.getAudioManager().getSessionManager().activateAudioSession({
           concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_MIX_WITH_OTHERS
@@ -175,17 +158,16 @@ export class ExperimentalBackgroundService {
     }
   }
 
-  private async startTask(context: common.UIAbilityContext, mode: ExperimentalBackgroundMode): Promise<void> {
+  private async startTask(context: common.UIAbilityContext, mode: 'audio' | 'download'): Promise<void> {
     const agent: WantAgent = await wantAgent.getWantAgent({
       wants: [{ bundleName: 'io.github.tailscaleohos', abilityName: 'EntryAbility' }],
       actionType: wantAgent.OperationType.START_ABILITY, requestCode: 2100,
       actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     });
     if (this.closed) return;
-    const taskMode: backgroundTaskManager.BackgroundTaskMode = mode === 'location' ?
-      backgroundTaskManager.BackgroundTaskMode.MODE_LOCATION : mode === 'audio' ?
-        backgroundTaskManager.BackgroundTaskMode.MODE_AUDIO_PLAYBACK :
-        backgroundTaskManager.BackgroundTaskMode.MODE_DATA_TRANSFER;
+    const taskMode: backgroundTaskManager.BackgroundTaskMode = mode === 'audio' ?
+      backgroundTaskManager.BackgroundTaskMode.MODE_AUDIO_PLAYBACK :
+      backgroundTaskManager.BackgroundTaskMode.MODE_DATA_TRANSFER;
     this.pendingTask = true;
     this.earlyCancellations.clear();
     try {
@@ -281,10 +263,6 @@ export class ExperimentalBackgroundService {
   private async stopMode(mode: ExperimentalBackgroundMode): Promise<void> {
     // Keep a failed cleanup visible so the user can retry switching it off.
     this.active.add(mode);
-    if (mode === 'location' && this.locating) {
-      geoLocationManager.off('locationChange', this.locationCallback);
-      this.locating = false;
-    }
     if (mode === 'audio') {
       if (this.renderer !== undefined) {
         const renderer: audio.AudioRenderer = this.renderer;
