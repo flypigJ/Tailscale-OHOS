@@ -81,6 +81,13 @@ func TSBackendStop() *C.char {
 	}))
 }
 
+//export TSBackendTrimMemory
+func TSBackendTrimMemory() *C.char {
+	return C.CString(guardExportString("TSBackendTrimMemory", fallbackBackendTrimMemory, func() string {
+		return memoryTrimResult(harmonyMemoryTrimmer.trimNow(true))
+	}))
+}
+
 //export TSBackendLogout
 func TSBackendLogout() *C.char {
 	return C.CString(guardExportString("TSBackendLogout", fallbackBackendLogout, func() string {

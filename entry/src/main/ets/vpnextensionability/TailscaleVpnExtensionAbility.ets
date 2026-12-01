@@ -1,15 +1,16 @@
 import { AccountProfiles } from '../services/AccountProfiles';
 import { VpnAutoRecovery } from '../services/VpnAutoRecovery';
 import { PathDiagnosticService } from '../services/PathDiagnosticService';
-import { Want } from '@kit.AbilityKit';
+import { AbilityConstant, Want } from '@kit.AbilityKit';
 import { DnsSettings, DnsSettingsStore } from '../services/DnsSettings';
 import { vpnExtension, VpnExtensionAbility } from '@kit.NetworkKit';
-import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { BusinessError, deviceInfo, power } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { rpc } from '@kit.IPCKit';
 import { fileIo } from '@kit.CoreFileKit';
 import nativeBridge from 'libtailscale_ohos.so';
 import { RuntimeDiagnosticService } from '../services/RuntimeDiagnosticService';
+import { ProcessMemoryRelief } from '../services/ProcessMemoryRelief';
 import { DiagnosticEventContext, DiagnosticEventStore } from '../services/DiagnosticEventStore';
 import { DiagnosticPrivacy } from '../services/DiagnosticPrivacy';
 import { RecoverableCachePaths } from '../services/RecoverableCachePaths';
@@ -196,6 +197,7 @@ interface DebugDnsRebuildReply {
 export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   // Created on the first bind and kept alive for the life of the Extension.
   private bindStub: rpc.RemoteObject | undefined = undefined;
+  private bindOnlyAbort: boolean = false;
 
   /**
    * The UI process binds this Extension (VpnBackgroundTaskManager.bindVpnExtension)
@@ -212,6 +214,12 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.recordDiagnosticEvent('vpn_extension_bound', 'lifecycle');
     }
     return this.bindStub;
+  }
+
+  onDisconnect(_want: Want): void {
+    if (!this.destroying) {
+      this.recordDiagnosticEvent('vpn_extension_unbound', 'lifecycle');
+    }
   }
 
   private serverProfileId: string = '';
@@ -306,14 +314,22 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private readonly runtimeDiagnostic: RuntimeDiagnosticService = new RuntimeDiagnosticService();
+  private readonly memoryRelief: ProcessMemoryRelief = new ProcessMemoryRelief();
+  private backgroundStatusTick: number = 0;
 
   onCreate(want: Want): void {
     if (want.parameters?.mesharcBindOnly === true) {
+      this.bindOnlyAbort = true;
       this.destroying = true;
       vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
       return;
     }
     this.runtimeDiagnostic.start(this.context.filesDir, 'vpn');
+    try {
+      this.memoryRelief.register(
+        typeof this.context.getApplicationContext === 'function' ? this.context.getApplicationContext() : undefined,
+        this.context.filesDir, 'vpn');
+    } catch (_error) {}
     const token = want.parameters?.mesharcIntentMs;
     this.startupIntentMs = typeof token === 'number' ? token : 0;
     if (!this.startupIntentAllowed()) {
@@ -785,6 +801,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private async waitForDnsSystemPlan(): Promise<DnsSystemPlan> {
+    let lastHeartbeatAtMs: number = Date.now();
     for (let attempt: number = 0; attempt < 175; attempt++) {
       if (this.destroying || this.explicitStopRequested || this.backendStopInFlight || !this.startupIntentAllowed()) {
         throw new Error('DNS startup cancelled');
@@ -793,6 +810,13 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       if ((plan.state === 'ready' && plan.revision > 0 && plan.dnsAddresses.length > 0) ||
         (plan.state === 'not_required' && plan.revision > 0)) {
         return plan;
+      }
+      const nowMs: number = Date.now();
+      if (nowMs < lastHeartbeatAtMs || nowMs - lastHeartbeatAtMs >= 1000) {
+        lastHeartbeatAtMs = nowMs;
+        if (typeof this.writeCurrentStatusHeartbeat === 'function') {
+          this.writeCurrentStatusHeartbeat();
+        }
       }
       const delayMs: number = attempt < 20 ? 25 : 100;
       await new Promise<void>((resolve: () => void) => setTimeout(resolve, delayMs));
@@ -1127,6 +1151,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       return 'FAILED | backend handoff | request unavailable';
     }
     this.writeStatus('VPN interface established | backend handoff pending');
+    let lastHeartbeatAtMs: number = Date.now();
     let watcher: fileIo.Watcher | undefined = undefined;
     let notifyWakeup: (() => void) | undefined = undefined;
     try {
@@ -1167,6 +1192,13 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
           }
         } catch (_error) {
           // The UI may be replacing the response file while the backend stops.
+        }
+        const nowMs: number = Date.now();
+        if (nowMs < lastHeartbeatAtMs || nowMs - lastHeartbeatAtMs >= 1000) {
+          lastHeartbeatAtMs = nowMs;
+          if (typeof this.writeCurrentStatusHeartbeat === 'function') {
+            this.writeCurrentStatusHeartbeat();
+          }
         }
         const delayMs: number = attempt < 40 ? 25 : VPN_BACKEND_HANDOFF_POLL_INTERVAL_MS;
         await new Promise<void>((resolve: () => void) => {
@@ -1306,6 +1338,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     nativeBridge.backendStart(
       stateDir, this.deviceModel(), hostVersion, controlSettings.controlURL);
     let configStatus: string = 'FAILED | VPN config | backend restore timeout';
+    let lastHeartbeatAtMs: number = Date.now();
     for (let attempt: number = 0; attempt < 60; attempt++) {
       if (this.destroying || this.explicitStopRequested || this.backendStopInFlight || !this.startupIntentAllowed()) {
         return 'FAILED | VPN config | extension stopped';
@@ -1314,6 +1347,13 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       if (this.destroying || this.explicitStopRequested || this.backendStopInFlight || !this.startupIntentAllowed()) return 'FAILED | VPN config | extension stopped';
       if (!configStatus.startsWith('FAILED')) {
         return configStatus;
+      }
+      const nowMs: number = Date.now();
+      if (nowMs < lastHeartbeatAtMs || nowMs - lastHeartbeatAtMs >= 1000) {
+        lastHeartbeatAtMs = nowMs;
+        if (typeof this.writeCurrentStatusHeartbeat === 'function') {
+          this.writeCurrentStatusHeartbeat();
+        }
       }
       await new Promise<void>((resolve: () => void) => {
         setTimeout(resolve, 250);
@@ -1395,6 +1435,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     }
     let backendStatus: string = initialStatus;
     let visibleStatus: string = '';
+    let lastHeartbeatAtMs: number = Date.now();
     const useLightStatus: boolean = typeof nativeBridge.backendStatusAsync === 'function';
     for (let attempt: number = 0; attempt < VPN_BACKEND_STATUS_MAX_ATTEMPTS; attempt++) {
       if (this.destroying || this.explicitStopRequested || this.backendStopInFlight) {
@@ -1420,6 +1461,15 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       if (backendStatus !== visibleStatus && (publishRunning || !backendStatus.includes('state=Running'))) {
         visibleStatus = backendStatus;
         this.writeStatus(backendStatus);
+        lastHeartbeatAtMs = Date.now();
+      } else {
+        const nowMs: number = Date.now();
+        if (nowMs < lastHeartbeatAtMs || nowMs - lastHeartbeatAtMs >= 1000) {
+          lastHeartbeatAtMs = nowMs;
+          if (typeof this.writeCurrentStatusHeartbeat === 'function') {
+            this.writeCurrentStatusHeartbeat();
+          }
+        }
       }
       if (backendStatus.includes('state=Running') || backendStatus.startsWith('FAILED')) {
         return backendStatus;
@@ -1479,11 +1529,31 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     if (this.taildropIncomingTimer < 0 && typeof this.scheduleTaildropIncomingPoll === 'function') {
       this.scheduleTaildropIncomingPoll(250);
     }
+    if (this.memoryRelief && typeof this.memoryRelief.scheduleStartupSettle === 'function') {
+      this.memoryRelief.scheduleStartupSettle(20000);
+    }
     this.statusTimer = setInterval(() => {
       // Keep liveness independent from the full backend snapshot. File-target
       // and inbox queries can occasionally take several seconds, but that does
       // not mean the HarmonyOS VPN connection or its TUN has stopped.
       this.writeCurrentStatusHeartbeat();
+      if (this.processBackendStopRequest()) {
+        return;
+      }
+      let screenOff: boolean = false;
+      try {
+        screenOff = !power.isActive();
+      } catch (_error) {
+        screenOff = false;
+      }
+      if (screenOff) {
+        this.backgroundStatusTick = (this.backgroundStatusTick + 1) % 5;
+        if (this.backgroundStatusTick !== 0) {
+          return;
+        }
+      } else {
+        this.backgroundStatusTick = 0;
+      }
       if (this.dnsRebuildInFlight) return;
       this.refreshDeviceSnapshot();
       void this.refreshPhysicalDnsBase();
@@ -1491,9 +1561,6 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         void this.dnsObserver.refresh();
       }
       if (this.statusUpdateInFlight || this.backendStopInFlight) {
-        return;
-      }
-      if (this.processBackendStopRequest()) {
         return;
       }
       this.statusUpdateInFlight = true;
@@ -2768,10 +2835,26 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     }
   }
 
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (this.destroying || this.bindOnlyAbort) {
+      return;
+    }
+    this.memoryRelief.onMemoryLevel(level);
+  }
+
   onDestroy(): void {
+    if (this.bindOnlyAbort) {
+      this.destroying = true;
+      this.bindStub = undefined;
+      return;
+    }
     // Persist lifecycle entry before any teardown can throw or await.
     this.recordDiagnosticEvent('vpn_destroy_started', this.explicitStopRequested ? 'user_request' : 'system_lifecycle');
     this.destroying = true;
+    try {
+      this.memoryRelief.unregister(
+        typeof this.context.getApplicationContext === 'function' ? this.context.getApplicationContext() : undefined);
+    } catch (_error) {}
     this.bindStub = undefined;
     this.rpcChannelsInitialized = false;
     this.peerSnapshotRequestId++;

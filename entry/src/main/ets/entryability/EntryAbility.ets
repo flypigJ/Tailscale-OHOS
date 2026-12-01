@@ -20,12 +20,14 @@ import { RuntimeDiagnosticService } from '../services/RuntimeDiagnosticService';
 import { ExperimentalBackgroundService } from '../services/ExperimentalBackgroundService';
 import { PersonalizationPreferences } from '../services/PersonalizationPreferences';
 import { AppSecurityPreferences } from '../services/AppSecurityPreferences';
+import { ProcessMemoryRelief } from '../services/ProcessMemoryRelief';
 
 const DOMAIN = 0x0000;
 const TAG = 'TailscaleOHOS';
 
 export default class EntryAbility extends UIAbility {
   private readonly runtimeDiagnostic: RuntimeDiagnosticService = new RuntimeDiagnosticService();
+  private readonly memoryRelief: ProcessMemoryRelief = new ProcessMemoryRelief();
   private mainWindow?: window.Window;
   private readonly vpnBackgroundTask: VpnBackgroundTaskManager = new VpnBackgroundTaskManager();
   private readonly appShellIntentAdapter: AppShellIntentAdapter = new AppShellIntentAdapter();
@@ -78,6 +80,11 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.runtimeDiagnostic.start(this.context.filesDir, 'ui', launchParam);
+    try {
+      this.memoryRelief.register(
+        typeof this.context.getApplicationContext === 'function' ? this.context.getApplicationContext() : undefined,
+        this.context.filesDir, 'ui');
+    } catch (_error) {}
     ExperimentalBackgroundService.instance().initialize(this.context);
     CrashDiagnosticService.initialize(this.context.filesDir);
     SystemShareInbox.receive(want);
@@ -92,6 +99,10 @@ export default class EntryAbility extends UIAbility {
     this.appShellContentReady = false;
     this.mainWindow = undefined;
     ExperimentalBackgroundService.instance().shutdown();
+    try {
+      this.memoryRelief.unregister(
+        typeof this.context.getApplicationContext === 'function' ? this.context.getApplicationContext() : undefined);
+    } catch (_error) {}
     this.runtimeDiagnostic.stop();
     CrashDiagnosticService.shutdown();
     this.windowEnvironment.detach();
@@ -178,9 +189,15 @@ export default class EntryAbility extends UIAbility {
 
   onBackground(): void {
     this.runtimeDiagnostic.mark('ui_background');
+    this.memoryRelief.onBackground();
     this.context.eventHub.emit(APP_BACKGROUND_EVENT);
     this.vpnBackgroundTask.onBackground(this.context);
     hilog.info(DOMAIN, TAG, 'EntryAbility onBackground');
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    this.runtimeDiagnostic.mark('ui_memory_level', level);
+    this.memoryRelief.onMemoryLevel(level);
   }
 
   private handleTaildropNotificationWant(want: Want): void {

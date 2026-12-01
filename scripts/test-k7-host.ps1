@@ -19,10 +19,11 @@ Copy-Item -LiteralPath (Join-Path $bridge 'go.sum') -Destination (Join-Path $out
 $envArgs=@("GOROOT=$(WslPath $hostGo)",'GOENV=off','GOTOOLCHAIN=local','GOWORK=off','GOOS=linux','GOARCH=amd64','CGO_ENABLED=0','GOPROXY=off','GOSUMDB=off','TS_NO_LOGS_NO_SUPPORT=true',
   "GOMODCACHE=$(WslPath (Join-Path $project 'artifacts/kernel-k2/module-cache'))","GOCACHE=$(WslPath (Join-Path $project 'artifacts/kernel-k2/linux-cache'))")
 if($env:MESHARC_TEST_SUNSHINE_HOST){$envArgs+="MESHARC_TEST_SUNSHINE_HOST=$($env:MESHARC_TEST_SUNSHINE_HOST)"}
+$omitTags='ts_omit_advertiseexitnode,ts_omit_advertiseroutes,ts_omit_appconnectors,ts_omit_aws,ts_omit_bird,ts_omit_captiveportal,ts_omit_capture,ts_omit_cliconndiag,ts_omit_clientmetrics,ts_omit_clientupdate,ts_omit_cloud,ts_omit_colorable,ts_omit_completion,ts_omit_completion_scripts,ts_omit_conn25,ts_omit_connreject,ts_omit_dbus,ts_omit_debug,ts_omit_debugeventbus,ts_omit_debugportmapper,ts_omit_desktop_sessions,ts_omit_doctor,ts_omit_flashappliance,ts_omit_hujsonconf,ts_omit_identityfederation,ts_omit_iptables,ts_omit_kube,ts_omit_linkspeed,ts_omit_linuxdnsfight,ts_omit_logtail,ts_omit_netlog,ts_omit_networkmanager,ts_omit_osrouter,ts_omit_outboundproxy,ts_omit_portlist,ts_omit_posture,ts_omit_qrcodes,ts_omit_relayserver,ts_omit_remoteconfig,ts_omit_resolved,ts_omit_routecheck,ts_omit_runtimemetrics,ts_omit_sdnotify,ts_omit_serviceclientprefs,ts_omit_ssh,ts_omit_synology,ts_omit_syslog,ts_omit_syspolicy,ts_omit_systray,ts_omit_tailnetlock,ts_omit_tap,ts_omit_tpm,ts_omit_tundevstats,ts_omit_unixsocketidentity,ts_omit_wakeonlan,ts_omit_webbrowser,ts_omit_webclient'
 $prevOutEncoding=[Console]::OutputEncoding
 try {
   [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
-  & wsl.exe --exec env @envArgs "$(WslPath $hostGo)/bin/go" -C (WslPath $bridge) test -p 2 -mod=readonly "-modfile=$(WslPath (Join-Path $out 'test.mod'))" -count=1 -timeout=180s -json '-ldflags=-X tailscale.com/version.longStamp=1.104.5 -X tailscale.com/version.shortStamp=1.104.5' ./... | Set-Content -LiteralPath (Join-Path $out 'tests.jsonl') -Encoding UTF8
+  & wsl.exe --exec env @envArgs "$(WslPath $hostGo)/bin/go" -C (WslPath $bridge) test -p 2 -mod=readonly "-tags=$omitTags" "-modfile=$(WslPath (Join-Path $out 'test.mod'))" -count=1 -timeout=180s -json '-ldflags=-X tailscale.com/version.longStamp=1.104.5 -X tailscale.com/version.shortStamp=1.104.5' ./... | Set-Content -LiteralPath (Join-Path $out 'tests.jsonl') -Encoding UTF8
   $code=$LASTEXITCODE
 } finally {
   [Console]::OutputEncoding=$prevOutEncoding

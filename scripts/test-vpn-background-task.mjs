@@ -20,7 +20,8 @@ function fixture() {
   const f = {
     now: 1000000, status: '', starts: [], stops: 0, stopIds: [], notifications: [], events: [],
     callbacks: new Map(), startGate: null, publishGate: null, startError: null,
-    stopGate: null, readError: false, intent: undefined, taskId: 7, queryGate: null, taskQueryError: null, binds: [], unbinds: [], bindError: null, bindResult: undefined
+    stopGate: null, readError: false, intent: undefined, taskId: 7, queryGate: null, taskQueryError: null, binds: [], unbinds: [], bindError: null, bindResult: undefined,
+    keepaliveStarts: [], keepaliveStops: 0, delayRequests: [], delayCancels: []
   };
   const context = { filesDir: '/files', resourceManager: { getStringByNameSync: () => 'VPN connected' }, connectServiceExtensionAbility: (want, options) => { if (f.bindError) throw f.bindError; f.binds.push({ want, options }); return f.bindResult !== undefined ? f.bindResult : f.binds.length; }, disconnectServiceExtensionAbility: async id => { f.unbinds.push(id); } };
   const sandbox = {
@@ -44,7 +45,13 @@ function fixture() {
         { abilityName: 'EntryAbility', notificationId: 42, continuousTaskId: 7,
           backgroundModes: ['dataTransfer'] }];
       },
-      stopBackgroundRunning: async (_context, id) => { f.stopIds.push(id); f.stops++; if (f.stopGate) await f.stopGate.promise; }
+      stopBackgroundRunning: async (_context, id) => { f.stopIds.push(id); f.stops++; if (f.stopGate) await f.stopGate.promise; },
+      requestSuspendDelay: (reason, cb) => { const id = 500 + f.delayRequests.length; f.delayRequests.push({ id, reason, cb }); return { requestId: id, actualDelayTime: 180000 }; },
+      cancelSuspendDelay: id => { f.delayCancels.push(id); }
+    },
+    SimulatedDownload: class {
+      async start(_p, _f, chunkBytes) { f.keepaliveStarts.push(chunkBytes); }
+      async stop() { f.keepaliveStops++; }
     },
     fileIo: { readTextSync: path => {
       if (f.readError) throw Error('temporary I/O');
@@ -483,6 +490,7 @@ test('uses ContinuousTaskRequest when API 21+ APIs are available for multi-task 
       getAllContinuousTasks: async () => [],
       stopBackgroundRunning: async () => {}
     },
+    SimulatedDownload: class { async start() {} async stop() {} },
     fileIo: { readTextSync: () => 'OK | state=Running | tun=true | txBytes=0 | rxBytes=0 | heartbeatMs=1000000' },
     StoragePaths: { vpnStatusPath: dir => dir + '/vpn-probe-status.txt' },
     notificationManager: {
@@ -601,4 +609,77 @@ test('orphaned binding without an active continuous task is released after statu
   f.now += 60001; await f.tick();
   assert.deepEqual(f.unbinds, [1]);
   assert.equal(f.manager.extensionConnectionId, -1);
+});
+
+test('backward wall-clock jump does not permanently wedge future extension binds', async () => {
+  const f = fixture(); f.bindError = Object.assign(Error('refused'), { code: 16000002 });
+  await f.start();
+  assert.equal(f.binds.length, 0);
+  f.bindError = null;
+  f.now -= 500000;
+  f.live(); await f.tick();
+  assert.equal(f.binds.length, 0); // clamped to 10 s retry delay
+  f.now += 10000; f.live(); await f.tick();
+  assert.equal(f.binds.length, 1);
+});
+
+test('pending-connect start binds immediately when live status arrives before start completes', async () => {
+  const f = fixture();
+  f.startGate = deferred();
+  f.intent = { desired: true, requestedAtMs: f.now };
+  f.manager.register(f.context); await flush();
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.binds.length, 0);
+  f.live();
+  f.startGate.resolve(); await flush();
+  assert.equal(f.binds.length, 1);
+});
+
+test('onForeground clears extension bind backoff so a live extension is bound immediately', async () => {
+  const f = fixture();
+  f.bindError = Object.assign(Error('refused'), { code: 16000002 });
+  await f.start();
+  assert.equal(f.binds.length, 0);
+  f.bindError = null;
+  f.now += 1000;
+  f.live();
+  f.manager.onForeground(f.context);
+  await flush();
+  assert.equal(f.binds.length, 1);
+});
+
+test('advances live-view progress across periodic updates while keeping initial progress zero', async () => {
+  const f = fixture(); await f.start();
+  assert.equal(f.notifications[0].template.data.progressValue, 0);
+  f.now += 30000; f.live(); await f.tick();
+  assert.equal(f.notifications[1].template.data.progressValue, 1);
+  f.now += 30000; f.live(); await f.tick();
+  assert.equal(f.notifications[2].template.data.progressValue, 2);
+});
+
+test('starts loopback keepalive only while backgrounded with active VPN task and stops on foreground or disconnect', async () => {
+  const f = fixture(); await f.start();
+  assert.equal(f.keepaliveStarts.length, 0);
+  f.manager.onBackground(f.context); await flush();
+  assert.deepEqual(f.keepaliveStarts, [16384]);
+  f.manager.onForeground(f.context); await flush();
+  assert.equal(f.keepaliveStops, 1);
+  f.manager.onBackground(f.context); await flush();
+  assert.equal(f.keepaliveStarts.length, 2);
+  f.disconnected(); await f.tick();
+  assert.equal(f.keepaliveStops, 2);
+});
+
+test('rebuilds suspended continuous task via transient delay bridge without unbinding the VPN extension', async () => {
+  const f = fixture(); await f.start();
+  f.binds[0].options.onConnect({}, {});
+  f.manager.onBackground(f.context); await flush();
+  f.callbacks.get('continuousTaskSuspend')({ continuousTaskId: 7, suspendState: true, suspendReason: 4 });
+  await flush();
+  assert.equal(f.delayRequests.length, 1);
+  assert.equal(f.stops, 1);
+  assert.equal(f.starts.length, 2);
+  assert.deepEqual(f.unbinds, []);
+  assert.deepEqual(f.delayCancels, [500]);
+  assert.ok(eventNames(f).includes('background_suspended'));
 });

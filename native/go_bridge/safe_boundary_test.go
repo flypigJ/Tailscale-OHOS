@@ -280,8 +280,8 @@ func TestASTAll44ExportsGuardedAndZeroRuntimeDebugImports(t *testing.T) {
 		}
 	}
 
-	if len(exportedFuncs) != 44 {
-		t.Fatalf("found %d //export functions in main.go, want 44", len(exportedFuncs))
+	if len(exportedFuncs) != 45 {
+		t.Fatalf("found %d //export functions in main.go, want 45", len(exportedFuncs))
 	}
 
 	for name, fn := range exportedFuncs {
@@ -328,10 +328,41 @@ func TestASTAll44ExportsGuardedAndZeroRuntimeDebugImports(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse %s: %v", path, err)
 			}
+			debugAlias := ""
 			for _, imp := range parsed.Imports {
 				if strings.Trim(imp.Path.Value, `"`) == "runtime/debug" {
-					t.Errorf("%s imports forbidden package runtime/debug", path)
+					if filepath.Clean(path) != "memory_tuning.go" {
+						t.Errorf("%s imports forbidden package runtime/debug", path)
+						continue
+					}
+					alias := "debug"
+					if imp.Name != nil {
+						alias = imp.Name.Name
+					}
+					if alias == "." || alias == "_" {
+						t.Errorf("%s uses disallowed runtime/debug import alias %q", path, alias)
+						continue
+					}
+					debugAlias = alias
 				}
+			}
+			if debugAlias != "" {
+				allowedDebugSymbols := map[string]bool{
+					"SetGCPercent":   true,
+					"SetMemoryLimit": true,
+					"FreeOSMemory":   true,
+				}
+				ast.Inspect(parsed, func(node ast.Node) bool {
+					sel, ok := node.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					ident, ok := sel.X.(*ast.Ident)
+					if ok && ident.Name == debugAlias && !allowedDebugSymbols[sel.Sel.Name] {
+						t.Errorf("%s references disallowed runtime/debug symbol %s", path, sel.Sel.Name)
+					}
+					return true
+				})
 			}
 			if strings.Contains(string(rawBytes), "debug.Stack(") {
 				t.Errorf("%s calls forbidden debug.Stack()", path)

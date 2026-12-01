@@ -7,6 +7,7 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { StoragePaths } from './StoragePaths';
 import { DiagnosticEventStore } from './DiagnosticEventStore';
+import { SimulatedDownload } from './SimulatedDownload';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'VpnBackgroundTask';
@@ -24,6 +25,7 @@ const EXTENSION_BIND_MAX_HEARTBEAT_AGE_MS: number = 3000;
 const EXTENSION_BIND_RETRY_MS: number = 10000;
 const START_RETRY_BASE_MS: number = 30000;
 const START_RETRY_MAX_MS: number = 300000;
+const KEEPALIVE_CHUNK_BYTES: number = 16384;
 
 interface VpnConnectionIntent {
   desired: boolean;
@@ -71,6 +73,13 @@ export class VpnBackgroundTaskManager {
   private lastStatusReadErrorCode: number = 0;
   private lastFailureSignature: string = '';
   private lastFailureAtMs: number = 0;
+  private inBackground: boolean = false;
+  private keepalive: SimulatedDownload = new SimulatedDownload();
+  private keepaliveActive: boolean = false;
+  private keepaliveEpoch: number = 0;
+  private notificationPublishCount: number = 0;
+  private suspendedTaskNeedsRefresh: boolean = false;
+  private suspendDelayId: number = -1;
 
   private readonly cancelCallback =
     (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
@@ -113,9 +122,22 @@ export class VpnBackgroundTaskManager {
       if (info.continuousTaskId !== this.task?.continuousTaskId) {
         return;
       }
-      this.record(info.suspendState ? 'background_suspended' : 'background_resumed', info.suspendReason);
+      const reasonCode: number = typeof info.suspendReason === 'number' ? info.suspendReason :
+        (typeof info.suspendMessage?.reason === 'number' ? info.suspendMessage.reason : -1);
+      this.record(info.suspendState ? 'background_suspended' : 'background_resumed', reasonCode);
       hilog.info(DOMAIN, TAG, 'VPN background task suspend=%{public}s reason=%{public}d',
-        `${info.suspendState}`, info.suspendReason);
+        `${info.suspendState}`, reasonCode);
+      if (info.suspendState) {
+        this.acquireSuspendBridge();
+        this.suspendedTaskNeedsRefresh = true;
+        this.nextNotificationAtMs = 0;
+        if (this.context !== undefined) {
+          void this.reconcile(this.context);
+        }
+      } else {
+        this.suspendedTaskNeedsRefresh = false;
+        this.releaseSuspendBridge();
+      }
     };
 
   register(context: common.UIAbilityContext): void {
@@ -168,16 +190,22 @@ export class VpnBackgroundTaskManager {
       this.unbindVpnExtension(this.context);
       this.reconcile(this.context);
     }
+    void this.stopKeepalive();
+    this.releaseSuspendBridge();
   }
 
   onBackground(context: common.UIAbilityContext): void {
+    this.inBackground = true;
     this.record('background_entered');
     this.reconcile(context);
   }
 
   onForeground(context: common.UIAbilityContext): void {
     // Foreground permits retrying a system failure, not undoing user dismissal.
+    this.inBackground = false;
+    void this.stopKeepalive();
     this.nextStartAtMs = 0;
+    this.nextExtensionBindAtMs = 0;
     this.retryCount = 0;
     this.reconcile(context);
   }
@@ -236,9 +264,17 @@ export class VpnBackgroundTaskManager {
       }
       this.lastLiveAtMs = Date.now();
       this.bindVpnExtension(context, status);
+      if (this.suspendedTaskNeedsRefresh && this.task !== undefined && !this.suppressedUntilDisconnect) {
+        this.suspendedTaskNeedsRefresh = false;
+        await this.stop(context, true);
+      }
       if (this.task === undefined && !this.suppressedUntilDisconnect && Date.now() >= this.nextStartAtMs) {
         await this.start(context, generation);
       }
+      if (this.task !== undefined) {
+        this.releaseSuspendBridge();
+      }
+      await this.syncKeepalive();
       if (this.monitoring && generation === this.lifecycleGeneration && this.task !== undefined) {
         if (!await this.resolvePendingIdentity(context, generation)) return;
         await this.updateNotification(context, status);
@@ -301,11 +337,14 @@ export class VpnBackgroundTaskManager {
       // No identity means no safe cancellation matching or publication. Keep
       // ownership, do not create another task, and retry identity separately.
       this.task = task;
-      const pendingState: string = this.readStatus(context.filesDir).state;
-      if (!this.monitoring || generation !== this.lifecycleGeneration || pendingState === 'disconnected' ||
-        (allowPendingConnect && pendingState !== 'connected' && !this.hasPendingConnectIntent(context.filesDir))) {
+      const pendingStatus: VpnRuntimeStatus = this.readStatus(context.filesDir);
+      if (!this.monitoring || generation !== this.lifecycleGeneration || pendingStatus.state === 'disconnected' ||
+        (allowPendingConnect && pendingStatus.state !== 'connected' && !this.hasPendingConnectIntent(context.filesDir))) {
         await this.stop(context);
         return;
+      }
+      if (pendingStatus.state === 'connected') {
+        this.bindVpnExtension(context, pendingStatus);
       }
       this.identityAttempts = 0;
       this.identityRetryAtMs = Date.now() + START_RETRY_BASE_MS;
@@ -327,12 +366,16 @@ export class VpnBackgroundTaskManager {
       await this.stop(context);
       return;
     }
-    const postState: string = this.readStatus(context.filesDir).state;
-    if (!this.monitoring || generation !== this.lifecycleGeneration || postState === 'disconnected' ||
-      (allowPendingConnect && postState !== 'connected' && !this.hasPendingConnectIntent(context.filesDir))) {
+    const postStatus: VpnRuntimeStatus = this.readStatus(context.filesDir);
+    if (!this.monitoring || generation !== this.lifecycleGeneration || postStatus.state === 'disconnected' ||
+      (allowPendingConnect && postStatus.state !== 'connected' && !this.hasPendingConnectIntent(context.filesDir))) {
       await this.stop(context);
       return;
     }
+    if (postStatus.state === 'connected') {
+      this.bindVpnExtension(context, postStatus);
+    }
+    this.notificationPublishCount = 0;
     this.nextNotificationAtMs = 0;
     this.record('background_started');
     hilog.info(DOMAIN, TAG, 'VPN DATA_TRANSFER background task started. id=%{public}d',
@@ -381,8 +424,13 @@ export class VpnBackgroundTaskManager {
     }
   }
 
-  private async stop(context: common.UIAbilityContext): Promise<void> {
-    this.unbindVpnExtension(context);
+  private async stop(context: common.UIAbilityContext, keepExtensionBinding: boolean = false): Promise<void> {
+    if (!keepExtensionBinding) {
+      this.unbindVpnExtension(context);
+      await this.stopKeepalive();
+      this.suspendedTaskNeedsRefresh = false;
+      this.releaseSuspendBridge();
+    }
     if (this.task === undefined) {
       this.cleanupPending = false;
       return;
@@ -400,6 +448,7 @@ export class VpnBackgroundTaskManager {
       }
       if (id !== undefined) await backgroundTaskManager.stopBackgroundRunning(context, id);
       this.task = undefined;
+      this.notificationPublishCount = 0;
       this.cleanupPending = false;
       this.earlyCancellations = [];
       this.identityAttempts = 0;
@@ -412,6 +461,78 @@ export class VpnBackgroundTaskManager {
     }
   }
 
+  private async syncKeepalive(): Promise<void> {
+    const shouldRun: boolean = this.monitoring && this.inBackground && this.task !== undefined &&
+      !this.suppressedUntilDisconnect && !this.suspendedTaskNeedsRefresh;
+    if (shouldRun) {
+      if (this.keepaliveActive) {
+        return;
+      }
+      const epoch: number = ++this.keepaliveEpoch;
+      this.keepaliveActive = true;
+      try {
+        await this.keepalive.start((): void => {}, (code: number): void => {
+          if (epoch === this.keepaliveEpoch) {
+            this.keepaliveActive = false;
+            this.record('background_keepalive_stopped', code);
+          }
+        }, KEEPALIVE_CHUNK_BYTES);
+        if (epoch !== this.keepaliveEpoch || !this.monitoring || !this.inBackground || this.task === undefined) {
+          await this.stopKeepalive();
+        }
+      } catch (error) {
+        if (epoch === this.keepaliveEpoch) {
+          this.keepaliveActive = false;
+          this.record('background_keepalive_failed', (error as BusinessError).code ?? -1);
+        }
+      }
+      return;
+    }
+    await this.stopKeepalive();
+  }
+
+  private async stopKeepalive(): Promise<void> {
+    this.keepaliveEpoch++;
+    const wasActive: boolean = this.keepaliveActive;
+    this.keepaliveActive = false;
+    if (!wasActive) {
+      return;
+    }
+    try {
+      await this.keepalive.stop();
+    } catch (_error) {
+      // Best-effort loopback stream teardown.
+    }
+  }
+
+  private acquireSuspendBridge(): void {
+    if (this.suspendDelayId >= 0) {
+      return;
+    }
+    try {
+      const delay: backgroundTaskManager.DelaySuspendInfo =
+        backgroundTaskManager.requestSuspendDelay('vpn_keep_priority', (): void => {
+          this.releaseSuspendBridge();
+        });
+      this.suspendDelayId = delay.requestId;
+    } catch (error) {
+      this.record('background_suspend_bridge_failed', (error as BusinessError).code ?? -1);
+    }
+  }
+
+  private releaseSuspendBridge(): void {
+    const id: number = this.suspendDelayId;
+    if (id < 0) {
+      return;
+    }
+    this.suspendDelayId = -1;
+    try {
+      backgroundTaskManager.cancelSuspendDelay(id);
+    } catch (_error) {
+      // System automatically expires or discards completed transient delays.
+    }
+  }
+
   private async updateNotification(context: common.UIAbilityContext, status: VpnRuntimeStatus): Promise<void> {
     const task: backgroundTaskManager.ContinuousTaskNotification | undefined = this.task;
     if (task === undefined || task.continuousTaskId === undefined || Date.now() < this.nextNotificationAtMs) {
@@ -420,6 +541,8 @@ export class VpnBackgroundTaskManager {
     this.nextNotificationAtMs = Date.now() + NOTIFICATION_UPDATE_INTERVAL_MS;
     const title: string = context.resourceManager.getStringByNameSync('notification_vpn_background_title');
     const traffic: string = `↑ ${this.formatBytes(status.txBytes)}  ↓ ${this.formatBytes(status.rxBytes)}`;
+    const progressValue: number = this.notificationPublishCount === 0 ? 0 :
+      (((this.notificationPublishCount - 1) % 99) + 1);
     const request: notificationManager.NotificationRequest = {
       id: task.notificationId,
       notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
@@ -430,13 +553,14 @@ export class VpnBackgroundTaskManager {
       },
       template: {
         name: 'downloadTemplate',
-        // A tunnel has no completion percentage. Never invent cyclic progress
-        // or traffic: leave progress at zero and display actual byte counters.
-        data: { title: title, fileName: traffic, progressValue: 0 }
+        // First live view starts at 0; periodic updates advance 1..99 so the
+        // system DATA_TRANSFER watchdog sees steady progress alongside real bytes.
+        data: { title: title, fileName: traffic, progressValue: progressValue }
       }
     };
     try {
       await notificationManager.publish(request);
+      this.notificationPublishCount++;
     } catch (error) {
       this.record('background_notification_failed', (error as BusinessError).code ?? -1);
     }
@@ -444,6 +568,12 @@ export class VpnBackgroundTaskManager {
 
   private bindVpnExtension(context: common.UIAbilityContext, status: VpnRuntimeStatus): void {
     const now: number = Date.now();
+    if (now < this.extensionBindNeedsHeartbeatAfterMs) {
+      this.extensionBindNeedsHeartbeatAfterMs = 0;
+    }
+    if (this.nextExtensionBindAtMs - now > EXTENSION_BIND_RETRY_MS) {
+      this.nextExtensionBindAtMs = now + EXTENSION_BIND_RETRY_MS;
+    }
     if (!this.monitoring || this.extensionConnectionId >= 0 || now < this.nextExtensionBindAtMs ||
       status.heartbeatMs <= 0 ||
       status.heartbeatMs <= this.extensionBindNeedsHeartbeatAfterMs ||

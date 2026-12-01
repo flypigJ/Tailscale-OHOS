@@ -2,6 +2,9 @@
 #include "hilog/log.h"
 #include "libtailscale_go.h"
 #include "native_boundary.h"
+#if defined(__OHOS__)
+#include <malloc.h>
+#endif
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +28,32 @@ constexpr size_t kMaxJsonRequestBytes = 256 * 1024;
 
 constexpr size_t kTransferLaneMaxInFlight = 2;
 constexpr size_t kProbeLaneMaxInFlight = 1;
+
+void FlushCurrentThreadMallocCache() noexcept
+{
+#if defined(__OHOS__) && defined(M_FLUSH_THREAD_CACHE)
+    (void)mallopt(M_FLUSH_THREAD_CACHE, 0);
+#endif
+}
+
+void ConfigureProcessAllocatorForLowMemory() noexcept
+{
+#if defined(__OHOS__)
+#ifdef M_OHOS_CONFIG
+#ifdef M_TCACHE_NORMAL_MODE
+    (void)mallopt(M_OHOS_CONFIG, M_TCACHE_NORMAL_MODE);
+#endif
+#endif
+#ifdef M_DELAYED_FREE
+#ifdef M_DELAYED_FREE_DISABLE
+    (void)mallopt(M_DELAYED_FREE, M_DELAYED_FREE_DISABLE);
+#endif
+#endif
+#ifdef M_FLUSH_THREAD_CACHE
+    (void)mallopt(M_FLUSH_THREAD_CACHE, 0);
+#endif
+#endif
+}
 
 template <napi_callback Callback>
 napi_value GuardCallback(napi_env env, napi_callback_info info) noexcept
@@ -827,6 +856,17 @@ napi_value BackendStopAsync(napi_env env, napi_callback_info info)
     return CreateAsyncStringPromise(env, TSBackendStop, "TailscaleBackendStop");
 }
 
+napi_value BackendTrimMemoryAsync(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    FlushCurrentThreadMallocCache();
+    return CreateAsyncStringPromise(env, []() {
+        char* status = TSBackendTrimMemory();
+        FlushCurrentThreadMallocCache();
+        return status;
+    }, "TailscaleBackendTrimMemory");
+}
+
 napi_value BackendLogoutAsync(napi_env env, napi_callback_info info)
 {
     (void)info;
@@ -1226,6 +1266,7 @@ napi_value TunFdProbe(napi_env env, napi_callback_info info)
 EXTERN_C_START
 static napi_value Init(napi_env env, napi_value exports)
 {
+    ConfigureProcessAllocatorForLowMemory();
     napi_property_descriptor descriptors[] = {
         {"createExclusiveFile", nullptr, GuardCallback<CreateExclusiveFile>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendPathDiagnosticAsync", nullptr, GuardCallback<BackendPathDiagnosticAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1243,6 +1284,8 @@ static napi_value Init(napi_env env, napi_value exports)
         {"backendTaildropIncomingSnapshot", nullptr, GuardCallback<BackendTaildropIncomingSnapshotAsync>,
             nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendStopAsync", nullptr, GuardCallback<BackendStopAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"backendTrimMemoryAsync", nullptr, GuardCallback<BackendTrimMemoryAsync>, nullptr, nullptr, nullptr,
+            napi_default, nullptr},
         {"backendLogoutAsync", nullptr, GuardCallback<BackendLogoutAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendAuthURLAsync", nullptr, GuardCallback<BackendAuthURLAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendLoginWithAuthKeyAsync", nullptr, GuardCallback<BackendLoginWithAuthKeyAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -13,9 +13,11 @@ export class SimulatedDownload {
   private sending: boolean = false;
   private received: number = 0;
 
-  async start(progress: (bytes: number) => void, failed: (code: number) => void): Promise<void> {
+  async start(progress: (bytes: number) => void, failed: (code: number) => void,
+    chunkBytes: number = 4096): Promise<void> {
     await this.stop();
     const epoch: number = ++this.epoch;
+    const safeChunkBytes: number = chunkBytes >= 1024 && chunkBytes <= 65536 ? chunkBytes : 4096;
     this.received = 0;
     const server: socket.TCPSocketServer = socket.constructTCPSocketServerInstance();
     this.server = server;
@@ -28,7 +30,7 @@ export class SimulatedDownload {
         return;
       }
       this.sender = client;
-      const payload: ArrayBuffer = new ArrayBuffer(4096);
+      const payload: ArrayBuffer = new ArrayBuffer(safeChunkBytes);
       client.on('error', (error: BusinessError) => {
         if (epoch === this.epoch) failed(error.code ?? -1);
       });

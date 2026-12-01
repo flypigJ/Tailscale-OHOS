@@ -84,6 +84,7 @@ type backendController struct {
 	taildriveStop          context.CancelFunc
 	taildriveTask          taildriveTransferSnapshot
 	meshArcDeviceSyncStop  context.CancelFunc
+	memoryTrimStop         context.CancelFunc
 	meshArcDeviceRefreshMu sync.Mutex
 	meshArcDeviceStatuses  map[string]meshArcDeviceStatus
 	meshArcDeviceFailures  map[string]int
@@ -441,6 +442,7 @@ func (b *backendController) stop() string {
 	cancelStart := b.cancelStart
 	cancelTaildropWatch := b.taildropWatchStop
 	cancelMeshArcDeviceSync := b.meshArcDeviceSyncStop
+	cancelMemoryTrim := b.memoryTrimStop
 	b.generation++
 	b.server = nil
 	b.dnsObservation = dnsConfigObservation{}
@@ -461,6 +463,7 @@ func (b *backendController) stop() string {
 	b.cancelStart = nil
 	b.taildropWatchStop = nil
 	b.meshArcDeviceSyncStop = nil
+	b.memoryTrimStop = nil
 	b.meshArcDeviceStatuses = nil
 	b.meshArcDeviceFailures = nil
 	b.meshArcDeviceSyncReady = false
@@ -480,6 +483,9 @@ func (b *backendController) stop() string {
 	if cancelMeshArcDeviceSync != nil {
 		cancelMeshArcDeviceSync()
 	}
+	if cancelMemoryTrim != nil {
+		cancelMemoryTrim()
+	}
 	if server != nil {
 		server.Close()
 	}
@@ -488,6 +494,11 @@ func (b *backendController) stop() string {
 	}
 	if engineLease != nil {
 		_ = engineLease.Close()
+	}
+	if server != nil {
+		go guardGoroutine("backend.stopMemoryTrim", nil, func() {
+			harmonyMemoryTrimmer.trimNow(true)
+		})
 	}
 	return "OK | backend stopped"
 }
@@ -697,6 +708,7 @@ func (b *backendController) restartWithTun(
 	cancelStart := b.cancelStart
 	cancelTaildropWatch := b.taildropWatchStop
 	cancelMeshArcDeviceSync := b.meshArcDeviceSyncStop
+	cancelMemoryTrim := b.memoryTrimStop
 	b.generation++
 	b.server = nil
 	b.dnsObservation = dnsConfigObservation{}
@@ -710,6 +722,7 @@ func (b *backendController) restartWithTun(
 	b.cancelStart = nil
 	b.taildropWatchStop = nil
 	b.meshArcDeviceSyncStop = nil
+	b.memoryTrimStop = nil
 	b.meshArcDeviceStatuses = nil
 	b.meshArcDeviceFailures = nil
 	b.meshArcDeviceSyncReady = false
@@ -728,11 +741,19 @@ func (b *backendController) restartWithTun(
 	if cancelMeshArcDeviceSync != nil {
 		cancelMeshArcDeviceSync()
 	}
+	if cancelMemoryTrim != nil {
+		cancelMemoryTrim()
+	}
 	if oldServer != nil {
 		oldServer.Close()
 	}
 	if oldEngineLease != nil {
 		_ = oldEngineLease.Close()
+	}
+	if oldServer != nil {
+		go guardGoroutine("backend.restartMemoryTrim", nil, func() {
+			harmonyMemoryTrimmer.trimNow(false)
+		})
 	}
 	return b.startWithDeviceLocked(stateDir, deviceModel, controlURL, device)
 }
@@ -1518,11 +1539,13 @@ func (b *backendController) taildropReceive(requestText string) string {
 	}
 	if err := stageTaildropWaitingFile(reader, size, request.InboxRoot, request.Path); err != nil {
 		result.Reason = classifyTaildropReceiveError(err)
+		b.schedulePostTransferMemoryTrim()
 		return marshalTaildropReceive(result)
 	}
 	result.State = "staged"
 	result.Size = size
 	result.Path = request.Path
+	b.schedulePostTransferMemoryTrim()
 	return marshalTaildropReceive(result)
 }
 
@@ -1720,18 +1743,81 @@ func (b *backendController) finishTaildropTransfer(
 	requestID int64, state, reason string,
 ) taildropTransferSnapshot {
 	b.taildropMu.Lock()
-	defer b.taildropMu.Unlock()
-	if b.taildropTask.RequestID != requestID {
-		return b.taildropTask
-	}
-	if b.taildropTask.State != "queued" && b.taildropTask.State != "sending" {
-		return b.taildropTask
+	if b.taildropTask.RequestID != requestID ||
+		(b.taildropTask.State != "queued" && b.taildropTask.State != "sending") {
+		snapshot := b.taildropTask
+		b.taildropMu.Unlock()
+		return snapshot
 	}
 	b.taildropTask.State = state
 	b.taildropTask.Reason = reason
 	b.taildropTask.CompletedAt = time.Now().UnixMilli()
 	b.taildropStop = nil
-	return b.taildropTask
+	snapshot := b.taildropTask
+	b.taildropMu.Unlock()
+	b.schedulePostTransferMemoryTrim()
+	return snapshot
+}
+
+func (b *backendController) hasActiveFileTransfer() bool {
+	b.taildropMu.Lock()
+	active := b.taildropTask.State == "queued" || b.taildropTask.State == "sending"
+	b.taildropMu.Unlock()
+	if active {
+		return true
+	}
+	b.taildriveMu.Lock()
+	active = b.taildriveTask.State == "queued" || b.taildriveTask.State == "transferring"
+	b.taildriveMu.Unlock()
+	return active
+}
+
+func (b *backendController) startMemoryTrimLoop(server *tsnet.Server, generation uint64) {
+	trimCtx, cancel := context.WithCancel(context.Background())
+	b.mu.Lock()
+	if b.server != server || b.generation != generation {
+		b.mu.Unlock()
+		cancel()
+		return
+	}
+	previousCancel := b.memoryTrimStop
+	b.memoryTrimStop = cancel
+	b.mu.Unlock()
+	if previousCancel != nil {
+		previousCancel()
+	}
+	go guardGoroutine("backend.memoryTrimLoop", nil, func() {
+		settleTimer := time.NewTimer(startupMemorySettleDelay)
+		select {
+		case <-trimCtx.Done():
+			settleTimer.Stop()
+			return
+		case <-settleTimer.C:
+		}
+		if !b.hasActiveFileTransfer() {
+			harmonyMemoryTrimmer.trimNow(false)
+		}
+		ticker := time.NewTicker(idleTrimCheckInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-trimCtx.Done():
+				return
+			case <-ticker.C:
+				if !b.hasActiveFileTransfer() {
+					harmonyMemoryTrimmer.trimNow(false)
+				}
+			}
+		}
+	})
+}
+
+func (b *backendController) schedulePostTransferMemoryTrim() {
+	go guardGoroutine("backend.transferMemoryTrim", nil, func() {
+		if !b.hasActiveFileTransfer() {
+			harmonyMemoryTrimmer.trimNow(false)
+		}
+	})
 }
 
 func (b *backendController) cancelTaildropTransfer(reason string) {
@@ -3031,6 +3117,7 @@ func (b *backendController) startAsync(
 		b.cancelStart = nil
 		b.phase = "ready"
 		b.mu.Unlock()
+		b.startMemoryTrimLoop(server, generation)
 	})
 }
 

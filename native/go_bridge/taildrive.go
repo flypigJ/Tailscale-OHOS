@@ -1252,16 +1252,20 @@ func (b *backendController) finishTaildriveTransfer(
 	requestID int64, state, reason string,
 ) taildriveTransferSnapshot {
 	b.taildriveMu.Lock()
-	defer b.taildriveMu.Unlock()
 	if b.taildriveTask.RequestID != requestID ||
 		(b.taildriveTask.State != "queued" && b.taildriveTask.State != "transferring") {
-		return b.taildriveTask
+		snapshot := b.taildriveTask
+		b.taildriveMu.Unlock()
+		return snapshot
 	}
 	b.taildriveTask.State = state
 	b.taildriveTask.Reason = reason
 	b.taildriveTask.CompletedAt = time.Now().UnixMilli()
 	b.taildriveStop = nil
-	return b.taildriveTask
+	snapshot := b.taildriveTask
+	b.taildriveMu.Unlock()
+	b.schedulePostTransferMemoryTrim()
+	return snapshot
 }
 
 func (b *backendController) cancelTaildriveTransfer(reason string) {

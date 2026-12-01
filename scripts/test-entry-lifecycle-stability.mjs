@@ -33,8 +33,15 @@ function fixture() {
     static shellWindowPolicy() { return { edgeToEdge: true, systemBarsVisible: true }; }
     attach() {} detach() {} updateConfiguration() {} setPrivacyMode() {}
   }
+  const memoryReliefCalls = [];
   const sandbox = {
     RuntimeDiagnosticService: class { start() {} stop() {} mark() {} },
+    ProcessMemoryRelief: class {
+      register(...args) { memoryReliefCalls.push(['register', ...args]); }
+      unregister(...args) { memoryReliefCalls.push(['unregister', ...args]); }
+      onBackground() { memoryReliefCalls.push(['onBackground']); }
+      onMemoryLevel(level) { memoryReliefCalls.push(['onMemoryLevel', level]); }
+    },
     ExperimentalBackgroundService: { instance: () => ({ initialize() {}, shutdown() {} }) },
     UIAbility: class { context = context; },
     VpnBackgroundTaskManager: class { register() {} unregister() {} onForeground() {} onBackground() {} },
@@ -50,7 +57,7 @@ function fixture() {
   vm.runInNewContext(stripTypeScriptTypes(source) + '\nthis.Ability = EntryAbility;', sandbox);
   const ability = new sandbox.Ability();
   const stage = { getMainWindowSync: () => window, loadContent: (_path, cb) => callbacks.push(cb) };
-  return { ability, window, stage, callbacks, delivered, privacyCalls, setArmed(value) { armed = value; }, sandbox };
+  return { ability, window, stage, callbacks, delivered, privacyCalls, memoryReliefCalls, setArmed(value) { armed = value; }, sandbox };
 }
 
 test('a destroyed stage cannot be made ready by its late loadContent callback', async () => {
@@ -128,4 +135,29 @@ test('notification query settling after teardown cannot open an authorization pr
   settle(false);
   await flush();
   assert.equal(prompts, 0);
+});
+
+test('onMemoryLevel records ui_memory_level without throwing', () => {
+  const f = fixture();
+  const marks = [];
+  f.ability.runtimeDiagnostic.mark = (...args) => marks.push(args);
+  assert.doesNotThrow(() => f.ability.onMemoryLevel(2));
+  assert.deepEqual(marks, [['ui_memory_level', 2]]);
+  assert.doesNotThrow(() => f.ability.onBackground());
+  assert.deepEqual(f.memoryReliefCalls, [['onMemoryLevel', 2], ['onBackground']]);
+});
+
+test('native trim configures jemalloc low-memory mode and flushes calling and worker thread caches', () => {
+  const napiSource = readFileSync(new URL('../entry/src/main/cpp/napi_init.cpp', import.meta.url), 'utf8');
+  assert.match(napiSource, /M_OHOS_CONFIG\s*,\s*M_TCACHE_NORMAL_MODE/);
+  assert.match(napiSource, /M_DELAYED_FREE\s*,\s*M_DELAYED_FREE_DISABLE/);
+  assert.match(napiSource, /mallopt\(M_FLUSH_THREAD_CACHE,\s*0\)/);
+  const initStart = napiSource.indexOf('static napi_value Init(');
+  assert.ok(initStart > 0);
+  const initSlice = napiSource.slice(initStart, initStart + 200);
+  assert.match(initSlice, /ConfigureProcessAllocatorForLowMemory\(\);/);
+  const trimStart = napiSource.indexOf('napi_value BackendTrimMemoryAsync(');
+  assert.ok(trimStart > 0);
+  const trimSlice = napiSource.slice(trimStart, trimStart + 350);
+  assert.equal((trimSlice.match(/FlushCurrentThreadMallocCache\(\);/g) || []).length, 2);
 });

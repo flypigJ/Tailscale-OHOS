@@ -18,6 +18,7 @@ const (
 	fallbackProbeEngineEntry        = "FAILED | stage=entry | Tailscale engine panic"
 	fallbackBackendStart            = "FAILED | backend start | internal panic"
 	fallbackBackendStop             = "FAILED | backend stop | internal panic"
+	fallbackBackendTrimMemory       = "FAILED | memory trim | internal panic"
 	fallbackBackendLogout           = "FAILED | backend logout | internal panic"
 	fallbackBackendStatus           = "FAILED | backend status | internal panic"
 	fallbackLocalSendRefresh        = "FAILED | LocalSend refresh | internal panic"

@@ -927,6 +927,21 @@ test('onConnect caches a lightweight RemoteObject and skips diagnostics while de
   assert.equal(f.events.length, 2);
 });
 
+test('onDisconnect records unbind lifecycle event only when not destroying', () => {
+  const f = fixture();
+  const onDisconnectMethod = method(extensionSource, 'onDisconnect');
+  vm.runInNewContext(clean('class Extension {\n' + onDisconnectMethod + '\n}') + '\nglobalThis.Extension = Extension;', f.sandbox);
+  const e = new f.sandbox.Extension();
+  e.destroying = false;
+  e.recordDiagnosticEvent = (...args) => f.events.push(args);
+
+  e.onDisconnect({});
+  assert.deepEqual(f.events, [['vpn_extension_unbound', 'lifecycle']]);
+
+  e.destroying = true;
+  e.onDisconnect({});
+  assert.equal(f.events.length, 1);
+});
 
 test('DNS-on proceeds without OS DNS takeover when control plane reports not_required', async () => {
   const f = extensionFixture();
@@ -1062,4 +1077,121 @@ test('writeStatus masks tun=false Running during DNS bootstrap and exposes real 
   e.dnsBootstrapInFlight = false;
   e.writeStatus('OK | state=Running | tun=true');
   assert.equal(e.currentVisibleStatus, 'OK | state=Running | tun=true');
+});
+
+test('bind-only cold start followed by onDestroy preserves status file, DNS state, and native backend', () => {
+  const f = fixture();
+  const methods = ['startupIntentAllowed', 'onCreate', 'onDestroy'].map(n => method(extensionSource, n)).join('\n');
+  vm.runInNewContext(clean('class Extension {\n' + methods + '\n}') + '\nglobalThis.Extension = Extension;', f.sandbox);
+  const e = new f.sandbox.Extension();
+  let stoppedBackend = 0;
+  let wroteStatus = 0;
+  let wroteDns = 0;
+  let wroteTaildrop = 0;
+  e.context = { filesDir: '/files' };
+  e.runtimeDiagnostic = {
+    start() { throw Error('bind-only cold start must not start diagnostics'); },
+    stop() { throw Error('bind-only onDestroy must not stop diagnostics'); }
+  };
+  e.recordDiagnosticEvent = () => { throw Error('bind-only lifecycle must not emit destroy diagnostics'); };
+  e.finishDestroyedBackend = () => { stoppedBackend++; };
+  e.writeStatus = () => { wroteStatus++; };
+  e.writeDnsSystemStatus = () => { wroteDns++; };
+  e.writeTaildropSnapshot = () => { wroteTaildrop++; };
+
+  e.onCreate({ parameters: { mesharcBindOnly: true } });
+  assert.equal(e.bindOnlyAbort, true);
+  assert.equal(e.destroying, true);
+  assert.equal(f.extensionStops, 1);
+
+  e.onDestroy();
+  assert.equal(stoppedBackend, 0);
+  assert.equal(wroteStatus, 0);
+  assert.equal(wroteDns, 0);
+  assert.equal(wroteTaildrop, 0);
+});
+
+test('startup polling loops refresh heartbeat when waiting exceeds 1000ms', async () => {
+  const f = fixture();
+  let heartbeats = 0;
+  const stepClock = ms => { f.now += ms; };
+  f.sandbox.Date = { now: () => f.now };
+  f.sandbox.setTimeout = (cb, ms) => { stepClock(ms); cb(); return 1; };
+  f.sandbox.VPN_BACKEND_HANDOFF_MAX_ATTEMPTS = 50;
+  f.sandbox.VPN_BACKEND_HANDOFF_POLL_INTERVAL_MS = 100;
+  f.sandbox.VPN_BACKEND_STATUS_MAX_ATTEMPTS = 50;
+  f.sandbox.VPN_BACKEND_STATUS_POLL_INTERVAL_MS = 100;
+  f.sandbox.VPN_BACKEND_HANDOFF_REQUEST_FILE_NAME = 'handoff-req.json';
+  f.sandbox.VPN_BACKEND_HANDOFF_RESPONSE_FILE_NAME = 'handoff-res.json';
+  f.sandbox.FILE_WATCH_CLOSE_WRITE = 8;
+  f.sandbox.ControlServerConfig = { load: () => ({ confirmed: true, controlURL: 'https://test.invalid' }) };
+  f.sandbox.DnsRuntimeService = {
+    read: async () => ({
+      schemaVersion: 1,
+      session: 'a'.repeat(32),
+      revision: f.dnsReads++ >= 26 ? 1 : 0,
+      state: f.dnsReads >= 27 ? 'ready' : 'unavailable',
+      dnsAddresses: ['100.100.100.100'],
+      searchDomains: []
+    })
+  };
+  f.sandbox.nativeBridge = {
+    backendStart: () => 'OK | backend starting',
+    backendStatusAsync: async () => (++f.statusCalls >= 45 ? 'OK | state=Running' : 'OK | backend starting'),
+    backendVpnConfigAsync: async () => (++f.configCalls >= 6 ? '100.64.0.1||' : 'FAILED | VPN config | backend not ready')
+  };
+  f.dnsReads = 0;
+  f.statusCalls = 0;
+  f.configCalls = 0;
+  f.sandbox.fileIo.accessSync = () => false;
+
+  const methods = [
+    'startupIntentAllowed',
+    'waitForDnsSystemPlan',
+    'requestUiBackendHandoff',
+    'restoreBackendVpnConfig',
+    'waitForVpnBackend'
+  ].map(n => method(extensionSource, n)).join('\n');
+  vm.runInNewContext(clean('class Extension {\n' + methods + '\n}') + '\nglobalThis.Extension = Extension;', f.sandbox);
+  const e = new f.sandbox.Extension();
+  e.context = { filesDir: '/files' };
+  e.destroying = false;
+  e.explicitStopRequested = false;
+  e.backendStopInFlight = false;
+  e.startupIntentMs = 0;
+  e.serverProfileToken = '';
+  e.serverStateRoot = '/files/tailscale';
+  e.dnsInternalRebuild = false;
+  e.consumeVpnConnectConfig = () => '';
+  e.deviceModel = () => 'test';
+  e.harmonyOSVersion = () => '6.0';
+  e.harmonyOSHostinfoVersion = () => '6.0';
+  e.writeStatus = () => {};
+  e.writeAtomicTextFile = () => true;
+  e.recordDiagnosticEvent = () => {};
+  e.writeCurrentStatusHeartbeat = () => { heartbeats++; };
+
+  const plan = await e.waitForDnsSystemPlan();
+  assert.equal(plan.state, 'ready');
+  assert.ok(heartbeats >= 1, 'waitForDnsSystemPlan must refresh heartbeat');
+
+  const prev1 = heartbeats;
+  let handoffPolls = 0;
+  const handoffReqId = f.now;
+  f.sandbox.fileIo.accessSync = p => p.endsWith('handoff-res.json') && ++handoffPolls >= 45;
+  f.sandbox.fileIo.readTextSync = () => JSON.stringify({ requestId: handoffReqId, status: 'OK' });
+  const handoffOk = await e.requestUiBackendHandoff();
+  assert.equal(handoffOk, 'OK');
+  assert.ok(heartbeats > prev1, 'requestUiBackendHandoff must refresh heartbeat');
+
+  const prev2 = heartbeats;
+  e.requestUiBackendHandoff = async () => 'OK';
+  const cfg = await e.restoreBackendVpnConfig();
+  assert.equal(cfg, '100.64.0.1||');
+  assert.ok(heartbeats > prev2, 'restoreBackendVpnConfig must refresh heartbeat');
+
+  const prev3 = heartbeats;
+  const status = await e.waitForVpnBackend('OK | backend starting', false);
+  assert.equal(status, 'OK | state=Running');
+  assert.ok(heartbeats > prev3, 'waitForVpnBackend must refresh heartbeat');
 });
