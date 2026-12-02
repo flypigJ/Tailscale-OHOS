@@ -198,7 +198,7 @@ switch ($Action) {
       Start-Sleep -Seconds 3
       $verify = Invoke-Hdc @('shell', "COL_PID=`$(cat $remoteDir/collector.pid 2>/dev/null | sed 's/[^0-9]//g'); echo PID=`$COL_PID; ps -o pid,ppid,stat,args -p `$COL_PID 2>/dev/null; echo LINES=`$(wc -l < $remoteDir/samples.ndjson 2>/dev/null); head -n 1 $remoteDir/samples.ndjson 2>/dev/null")
       Write-Host $verify
-      if ($verify -notmatch 'PID=\d+' -or $verify -notmatch '"uiPid":"\d+"' -or $verify -notmatch '"vpnPid":"\d+"') {
+      if ($verify -notmatch 'PID=\d+' -or $verify -notmatch '"tsMs":\d+') {
         throw "Collector failed startup smoke verification: $verify"
       }
       Write-Host "Detached resident collector started (interval=${IntervalSeconds}s). App RuntimeDiagnosticService also records independently across unplug/reboot."
@@ -231,8 +231,11 @@ switch ($Action) {
     }
 
     # Pull Layer 1 app-internal rolling diagnostics safely via bundle sandbox access.
-    $appFiles = @('runtime-ui-0.ndjson', 'runtime-ui-1.ndjson', 'runtime-vpn-0.ndjson', 'runtime-vpn-1.ndjson',
-      'diagnostic-ui-events.ndjson', 'diagnostic-vpn-events.ndjson', 'vpn-probe-status.txt')
+    $appFiles = @(
+      'runtime-ui-0.ndjson', 'runtime-ui-1.ndjson', 'runtime-ui-2.ndjson', 'runtime-ui-3.ndjson',
+      'runtime-vpn-0.ndjson', 'runtime-vpn-1.ndjson', 'runtime-vpn-2.ndjson', 'runtime-vpn-3.ndjson',
+      'diagnostic-ui-events.ndjson', 'diagnostic-vpn-events.ndjson', 'vpn-probe-status.txt'
+    )
     $appOutDir = Join-Path $OutputDir 'app-diagnostics'
     New-Item -ItemType Directory -Force -Path $appOutDir | Out-Null
     foreach ($f in $appFiles) {
@@ -265,9 +268,13 @@ switch ($Action) {
         }
       }
     }
-    $kills = @($rtEvents | Where-Object { $_.event -eq 'system_APP_KILLED' -or $_.event -like 'kill_reason_*' })
-    $batteryRows = @($rtEvents | Where-Object { $_.event -eq 'battery_soc' -and $_.code -ge 0 -and $_.code -le 100 })
-    $rtAdjs = @($rtEvents | Where-Object { $_.source -eq 'vpn' -and $_.event -eq 'oom_score_adj' })
+    $winStartMs = if ($rows.Count -ge 1) { [long]$rows[0].tsMs - 60000 } else { 0L }
+    $winEndMs = if ($rows.Count -ge 1) { [long]$rows[-1].tsMs + 60000 } else { [long]::MaxValue }
+    $winEvents = @($rtEvents | Where-Object { $null -ne $_.timestampMs -and [long]$_.timestampMs -ge $winStartMs -and [long]$_.timestampMs -le $winEndMs })
+    $kills = @($winEvents | Where-Object { $_.event -eq 'system_APP_KILLED' -or $_.event -like 'kill_reason_*' })
+    $lmkOrResourceKills = @($winEvents | Where-Object { $_.event -eq 'kill_reason_LowMemoryKill' -or ($_.event -eq 'previous_exit_reason' -and [int]$_.code -eq 7) })
+    $batteryRows = @($winEvents | Where-Object { $_.event -eq 'battery_soc' -and $_.code -ge 0 -and $_.code -le 100 })
+    $rtAdjs = @($winEvents | Where-Object { $_.source -eq 'vpn' -and $_.event -eq 'oom_score_adj' })
 
     $uiPids = @($rows | Where-Object { $_.uiPid } | ForEach-Object { $_.uiPid } | Select-Object -Unique)
     $vpnPids = @($rows | Where-Object { $_.vpnPid } | ForEach-Object { $_.vpnPid } | Select-Object -Unique)
@@ -290,7 +297,9 @@ switch ($Action) {
       minMemAvailKb = if ($memAvail.Count) { ($memAvail | Measure-Object -Minimum).Minimum } else { $null }
       tunnelRunningRatio = if ($rows.Count -gt 0) { "$tunUp/$($rows.Count) ($([math]::Round($tunUp * 100.0 / $rows.Count, 1))%)" } else { '0/0' }
       appRuntimeEventCount = $rtEvents.Count
+      windowRuntimeEventCount = $winEvents.Count
       appKillEvents = $kills.Count
+      windowLowMemoryOrResourceKills = $lmkOrResourceKills.Count
       batterySocFirst = if ($batteryRows.Count) { $batteryRows[0].code } else { $null }
       batterySocLast = if ($batteryRows.Count) { $batteryRows[-1].code } else { $null }
       appRecordedVpnAdjValues = @($rtAdjs | ForEach-Object { $_.code } | Select-Object -Unique)
@@ -309,7 +318,7 @@ switch ($Action) {
       "- VPN VmRSS range (KB): $($summary.vpnRssKbRange.min) .. $($summary.vpnRssKbRange.max)",
       "- System Min MemAvailable (KB): $($summary.minMemAvailKb)",
       "- Tunnel Running & TUN active: $($summary.tunnelRunningRatio)",
-      "- Layer 1 App Runtime Events: $($summary.appRuntimeEventCount), APP_KILLED events: $($summary.appKillEvents)",
+      "- Layer 1 App Runtime Events: $($summary.appRuntimeEventCount) (window: $($summary.windowRuntimeEventCount)), APP_KILLED events: $($summary.appKillEvents), LMK/ResourceKills: $($summary.windowLowMemoryOrResourceKills)",
       "- Battery SOC: $($summary.batterySocFirst)% -> $($summary.batterySocLast)%",
       "- App-recorded VPN oom_score_adj values: $($summary.appRecordedVpnAdjValues -join ', ')"
     )
