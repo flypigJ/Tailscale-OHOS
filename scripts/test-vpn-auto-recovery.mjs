@@ -359,6 +359,17 @@ test('system query confirms absence only after every listed network has known no
   assert.equal(await f.Policy.systemVpnAbsent(), true); assert.equal(f.capsCalls, 2);
   f.caps = net => ({ bearerTypes: [net.netId === 2 ? 4 : 1] });
   assert.equal(await f.Policy.systemVpnAbsent(), false);
+  assert.equal(await f.Policy.systemVpnPresent(), true);
+  f.caps = net => ({ bearerTypes: [1] });
+  assert.equal(await f.Policy.systemVpnPresent(), false);
+  f.nets = [];
+  assert.equal(await f.Policy.systemVpnPresent(), false);
+  f.nets = [{ netId: 1 }];
+  f.netGate = deferred();
+  let presentResult;
+  const pendingPresent = f.Policy.systemVpnPresent().then(value => { presentResult = value; });
+  await flush(); await f.advance(1500); await pendingPresent;
+  assert.equal(presentResult, false);
 });
 for (const [name, configure] of [
   ['empty network list', f => { f.nets = []; }],
@@ -659,7 +670,8 @@ for (const stage of ['dns-physical','dns-stage','dns-first-plan','dns-final-plan
 for (const stage of ['restore', 'create', 'protect', 'handoff', 'restart', 'wait', 'peer']) {
   test('cancelled extension startup cleans its TUN/backend after late ' + stage, async () => {
     const f = extensionFixture(); const gate = deferred(); f.gates.set(stage, gate);
-    const pending = f.e.createProbeTun(); await flush();
+    const pending = f.e.createProbeTun();
+    for (let attempt = 0; attempt < 10 && !f.trace.includes(stage); attempt++) await flush();
     assert.ok(f.trace.includes(stage), 'reached real await boundary ' + stage);
     f.policy.cancel(); f.policy.save('/files');
     gate.resolve(); await pending; await flush();

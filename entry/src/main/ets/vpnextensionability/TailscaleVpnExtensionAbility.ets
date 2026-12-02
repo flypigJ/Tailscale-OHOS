@@ -434,6 +434,23 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.recordDiagnosticEvent('vpn_control_server_missing', 'preflight');
       return;
     }
+    if (!this.dnsInternalRebuild && this.tunFd < 0 && await VpnAutoRecovery.systemVpnPresent()) {
+      if (await this.stopCancelledStartup(startupConnection)) return;
+      this.recordDiagnosticEvent('vpn_conflict', 'create', VPN_EXISTS_ERROR_CODE);
+      this.writeStatus(`FAILED | VPN conflict | code=${VPN_EXISTS_ERROR_CODE}`);
+      while (!this.destroying) {
+        if (this.consumeVpnReplaceApproval()) {
+          break;
+        }
+        await this.waitForVpnTransition(VPN_REPLACE_APPROVAL_POLL_INTERVAL_MS);
+        if (!this.destroying) {
+          this.writeStatus(`FAILED | VPN conflict | code=${VPN_EXISTS_ERROR_CODE}`);
+        }
+      }
+      if (this.destroying) {
+        return;
+      }
+    }
 
     // Until login is complete, use a documentation-only route that cannot
     // intercept normal device traffic. Once the persistent backend is Running,

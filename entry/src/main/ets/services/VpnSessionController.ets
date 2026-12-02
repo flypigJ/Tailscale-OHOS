@@ -143,6 +143,7 @@ export interface VpnSessionDependencies {
   homeReadOnlyRequestGuard?: HomeReadOnlyRequestGuard;
   vpnAutoRecovery?: VpnAutoRecovery;
   systemVpnAbsent?: () => Promise<boolean>;
+  systemVpnPresent?: () => Promise<boolean>;
 }
 
 export interface VpnSessionHost {
@@ -279,6 +280,7 @@ export class VpnSessionController {
   readonly homeReadOnlyRequestGuard: HomeReadOnlyRequestGuard;
   readonly vpnAutoRecovery: VpnAutoRecovery;
   private readonly systemVpnAbsentFn: () => Promise<boolean>;
+  private readonly systemVpnPresentFn: () => Promise<boolean>;
   private readonly exitNodeUpdateQueue: NetworkSettingsUpdateQueue = new NetworkSettingsUpdateQueue();
   private readonly routeAllUpdateQueue: NetworkSettingsUpdateQueue = new NetworkSettingsUpdateQueue();
   private readonly exitNodeLanUpdateQueue: NetworkSettingsUpdateQueue = new NetworkSettingsUpdateQueue();
@@ -287,6 +289,7 @@ export class VpnSessionController {
   connectionPollTimer: number = -1;
   connectionCompletionTimer: number = -1;
   connectionStartedAtMs: number = 0;
+  lastSelfDisconnectCompletedAtMs: number = 0;
   backendReadinessPollTimer: number = -1;
   backendRestartDeferred: boolean = false;
   vpnBackendWasRunningBeforeConnect: boolean = false;
@@ -334,6 +337,7 @@ export class VpnSessionController {
     this.homeReadOnlyRequestGuard = deps?.homeReadOnlyRequestGuard ?? new HomeReadOnlyRequestGuard();
     this.vpnAutoRecovery = deps?.vpnAutoRecovery ?? new VpnAutoRecovery();
     this.systemVpnAbsentFn = deps?.systemVpnAbsent ?? ((): Promise<boolean> => VpnAutoRecovery.systemVpnAbsent());
+    this.systemVpnPresentFn = deps?.systemVpnPresent ?? ((): Promise<boolean> => VpnAutoRecovery.systemVpnPresent());
   }
 
   // --- Lifecycle & State Predicates ---
@@ -1616,8 +1620,46 @@ export class VpnSessionController {
     if (!this.vpnCommandStateMachine.isActive(commandId)) {
       return;
     }
+    if (this.vpnAutoRecoveryCommandId !== commandId && await this.detectForeignSystemVpnConflict()) {
+      if (!this.vpnCommandStateMachine.isActive(commandId)) {
+        return;
+      }
+      this.showVpnConflictDialog();
+      return;
+    }
     this.host.recordDiagnosticEvent('connect_requested', 'preflight');
     this.host.scheduleLifecycleTask(() => this.startVpnProbe(commandId), CONNECTION_START_FRAME_DELAY_MS);
+  }
+
+  private hasOwnLiveVpnTunnel(): boolean {
+    try {
+      const statusFileName: string = typeof VPN_PROBE_STATUS_FILE_NAME === 'string' ?
+        VPN_PROBE_STATUS_FILE_NAME : 'vpn-probe-status.txt';
+      const statusText: string | undefined = this.vpnCommandGateway.readCommandFile(
+        this.host.getFilesDir(),
+        statusFileName
+      );
+      if (statusText === undefined || !statusText.includes('tun=true')) {
+        return false;
+      }
+      const match: RegExpMatchArray | null = statusText.match(/heartbeatMs=(\d+)/);
+      const heartbeatMs: number = match !== null ? Number(match[1]) : 0;
+      return heartbeatMs > 0 && Math.abs(Date.now() - heartbeatMs) < 4000;
+    } catch (_error) {
+      return false;
+    }
+  }
+
+  private async detectForeignSystemVpnConflict(): Promise<boolean> {
+    if (this.hasOwnLiveVpnTunnel()) {
+      return false;
+    }
+    let present: boolean = await this.systemVpnPresentFn();
+    if (present && Date.now() - this.lastSelfDisconnectCompletedAtMs < 1500) {
+      await new Promise<void>((resolve: () => void) => setTimeout(resolve, 350));
+      present = await this.systemVpnPresentFn();
+    }
+    return present;
   }
 
   async startVpnProbe(commandId: number): Promise<void> {
@@ -1825,6 +1867,7 @@ export class VpnSessionController {
     this.stopVpnStopPolling();
     this.vpnCommandGateway.stopVpnExtension(this.vpnWant())
       .then(() => {
+        this.lastSelfDisconnectCompletedAtMs = Date.now();
         if (!this.vpnCommandStateMachine.isActive(commandId) &&
           this.vpnCommandStateMachine.currentState() !== VpnCommandState.TIMED_OUT) {
           this.host.setDisconnectInProgress(false);
@@ -1845,6 +1888,7 @@ export class VpnSessionController {
         }
       })
       .catch((error: BusinessError) => {
+        this.lastSelfDisconnectCompletedAtMs = Date.now();
         if (!this.vpnCommandStateMachine.isActive(commandId) &&
           this.vpnCommandStateMachine.currentState() !== VpnCommandState.TIMED_OUT) {
           this.host.setDisconnectInProgress(false);

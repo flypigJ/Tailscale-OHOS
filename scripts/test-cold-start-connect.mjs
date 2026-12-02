@@ -424,6 +424,8 @@ test('non-MagicDNS startup rebuilds TUN once when live route/IP config changed w
     DOMAIN: 0,
     TAG: 'Test',
     VPN_EXISTS_ERROR_CODE: 2203002,
+    VPN_REPLACE_APPROVAL_POLL_INTERVAL_MS: 100,
+    VpnAutoRecovery: { systemVpnPresent: async () => false },
     VPN_CONNECT_CONFIG_FILE_NAME: 'vpn-connect-config.json',
     VPN_LAST_CONNECT_CONFIG_FILE_NAME: 'vpn-last-connect-config-v1.json',
     VPN_CONNECT_CONFIG_TTL_MS: 15000,
@@ -599,6 +601,8 @@ test('route-mismatch rebuild resets dnsInternalRebuild on destroy throw or cance
       DOMAIN: 0,
       TAG: 'Test',
       VPN_EXISTS_ERROR_CODE: 2203002,
+      VPN_REPLACE_APPROVAL_POLL_INTERVAL_MS: 100,
+      VpnAutoRecovery: { systemVpnPresent: async () => false },
       VPN_CONNECT_CONFIG_FILE_NAME: 'vpn-connect-config.json',
       VPN_LAST_CONNECT_CONFIG_FILE_NAME: 'vpn-last-connect-config-v1.json',
       VPN_CONNECT_CONFIG_TTL_MS: 15000,
@@ -682,4 +686,23 @@ test('route-mismatch rebuild resets dnsInternalRebuild on destroy throw or cance
     assert.equal(ext.dnsInternalRebuild, false, `dnsInternalRebuild leaked in mode=${mode}`);
     assert.equal(ext.backendStopInFlight, false, `backendStopInFlight leaked in mode=${mode}`);
   }
+});
+
+test('manual connect prompts VPN conflict immediately when a foreign system VPN is active', async () => {
+  const f = createControllerFixture();
+  f.ctrl.systemVpnPresentFn = async () => true;
+  f.ctrl.refreshVpnProbeStatus = () => false;
+
+  f.ctrl.beginVpnConnection(false);
+  await flush();
+  await flush();
+
+  assert.equal(f.calls.startVpnExtension, 0);
+  assert.ok(f.calls.events.some(event => event[0] === 'vpn_conflict_detected' && event[2] === 2203002));
+
+  // If our own TUN heartbeat is currently live, never misclassify it as a foreign VPN conflict.
+  const g = createControllerFixture();
+  g.ctrl.systemVpnPresentFn = async () => true;
+  g.mem.files.set('/files/vpn-probe-status.txt', `OK | state=Running | tun=true | heartbeatMs=${g.scope.Date.now()}`);
+  assert.equal(await g.ctrl.detectForeignSystemVpnConflict(), false);
 });

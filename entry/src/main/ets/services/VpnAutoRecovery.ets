@@ -120,6 +120,29 @@ export class VpnAutoRecovery {
     finally { if (timer >= 0) clearTimeout(timer); }
   }
 
+  /** Returns true only when an active system net reports BEARER_VPN. */
+  static async systemVpnPresent(): Promise<boolean> {
+    const inspect = async (): Promise<boolean> => {
+      const nets: connection.NetHandle[] = await connection.getAllNets();
+      if (nets.length === 0 || nets.length > 32) return false;
+      for (const net of nets) {
+        const caps: connection.NetCapabilities = await connection.getNetCapabilities(net);
+        if (Array.isArray(caps.bearerTypes) &&
+          caps.bearerTypes.includes(connection.NetBearType.BEARER_VPN)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    let timer: number = -1;
+    try {
+      return await Promise.race([inspect(), new Promise<boolean>((resolve: (value: boolean) => void) => {
+        timer = setTimeout(() => resolve(false), 1500);
+      })]);
+    } catch (_error) { return false; }
+    finally { if (timer >= 0) clearTimeout(timer); }
+  }
+
   watchAuthorization(onDenied: () => void): void {
     this.stopObservingAuthorization();
     const generation: number = this.observerGeneration;
