@@ -16,8 +16,14 @@ export struct FeatureSetupDialog {
         .fontColor($r('sys.color.font_primary'))
         .width('100%')
         .padding({ left: UiTokens.CARD_PADDING, right: UiTokens.CARD_PADDING })
-      FeatureSetupGuide({ initialSection: this.initialSection, presentationId: this.presentationId })
-        .layoutWeight(1)
+      Column() {
+        FeatureSetupGuide({ initialSection: this.initialSection, presentationId: this.presentationId, bottomInset: 12 })
+          .width('100%')
+          .height('100%')
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .clip(true)
       Button($r('app.string.taildrive_done_action'), { buttonStyle: ButtonStyleMode.TEXTUAL })
         .width('100%')
         .constraintSize({ minHeight: UiTokens.ACTION_HEIGHT })
@@ -25,7 +31,7 @@ export struct FeatureSetupDialog {
         .onClick(() => this.controller?.close())
     }
     .width('100%')
-    .height('78%')
+    .height('100%')
     .constraintSize({ maxWidth: 520 })
     .padding({ top: 20, bottom: 12 })
     .id('feature-guide-dialog')

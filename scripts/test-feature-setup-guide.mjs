@@ -95,6 +95,10 @@ test('examples are selectable and guide content is not truncated', () => {
   assert.match(guide, /ForEach\(this.visibleSections\(\)/);
   assert.match(guide, /expandedSection === section.id/);
   assert.doesNotMatch(guide, /maxLines|TextOverflow.Ellipsis/);
+  const dialog = guide.match(/export struct FeatureSetupDialog \{[\s\S]*?\n\}/)[0];
+  assert.match(dialog, /\.height\('100%'\)/);
+  assert.doesNotMatch(dialog, /\.height\('78%'\)/);
+  assert.match(dialog, /Column\(\)\s*\{[\s\S]*?FeatureSetupGuide\([\s\S]*?\.layoutWeight\(1\)/);
 });
 
 test('README and getting-started link to both tutorials and limits remain honest', () => {

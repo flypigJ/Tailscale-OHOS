@@ -2072,53 +2072,60 @@ export struct TaildriveBrowser {
   @Builder
   private EditorSheet() {
     Stack() {
-      Column({ space: UiTokens.GROUP_GAP }) {
-        Text(this.editorOperation === 'mkdir' ? $r('app.string.taildrive_new_folder_title') :
-          $r('app.string.taildrive_rename_title'))
-          .fontSize(UiTokens.TITLE_SIZE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-        TextInput({ text: this.editorName, placeholder: $r('app.string.taildrive_name_placeholder') })
-          .width('100%')
-          .height(44)
-          .enterKeyType(EnterKeyType.Done)
-          .id('taildrive-editor-input')
-          .enabled(!this.editorSubmitInFlight)
-          .onChange((value: string) => this.editorName = value)
-          .onSubmit(() => this.submitEditor())
-        if (!this.editorContextCurrent()) {
-          Text($r('app.string.taildrive_rename_context_changed'))
-            .fontSize(13)
-            .lineHeight(19)
-            .fontColor($r('app.color.status_warning'))
-            .width('100%')
-            .id('taildrive-rename-context-changed')
-        }
-        Row({ space: UiTokens.GROUP_GAP }) {
-          Button($r('app.string.cancel_action'), {
-            buttonStyle: ButtonStyleMode.NORMAL, controlSize: ControlSize.NORMAL
-          })
-            .fontSize(UiTokens.BODY_SIZE)
+      Scroll() {
+        Column({ space: UiTokens.GROUP_GAP }) {
+          Text(this.editorOperation === 'mkdir' ? $r('app.string.taildrive_new_folder_title') :
+            $r('app.string.taildrive_rename_title'))
+            .fontSize(UiTokens.TITLE_SIZE)
+            .fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
-            .backgroundColor($r('sys.color.comp_background_primary'))
-            .layoutWeight(1)
-            .height(UiTokens.ACTION_HEIGHT)
-            .onClick(() => this.editorVisible = false)
-          Button($r('app.string.confirm_action'), {
-            buttonStyle: ButtonStyleMode.EMPHASIZED, controlSize: ControlSize.NORMAL
-          })
-            .fontSize(UiTokens.BODY_SIZE)
-            .layoutWeight(1)
-            .height(UiTokens.ACTION_HEIGHT)
-            .id('taildrive-editor-confirm')
-            .enabled(!this.editorSubmitInFlight && !this.busy && this.editorContextCurrent())
-            .onClick(() => this.submitEditor())
+            .width('100%')
+          TextInput({ text: this.editorName, placeholder: $r('app.string.taildrive_name_placeholder') })
+            .width('100%')
+            .height(44)
+            .enterKeyType(EnterKeyType.Done)
+            .id('taildrive-editor-input')
+            .enabled(!this.editorSubmitInFlight)
+            .onChange((value: string) => this.editorName = value)
+            .onSubmit(() => this.submitEditor())
+          if (!this.editorContextCurrent()) {
+            Text($r('app.string.taildrive_rename_context_changed'))
+              .fontSize(13)
+              .lineHeight(19)
+              .fontColor($r('app.color.status_warning'))
+              .width('100%')
+              .id('taildrive-rename-context-changed')
+          }
+          Row({ space: UiTokens.GROUP_GAP }) {
+            Button($r('app.string.cancel_action'), {
+              buttonStyle: ButtonStyleMode.NORMAL, controlSize: ControlSize.NORMAL
+            })
+              .fontSize(UiTokens.BODY_SIZE)
+              .fontColor($r('sys.color.font_primary'))
+              .backgroundColor($r('sys.color.comp_background_primary'))
+              .layoutWeight(1)
+              .height(UiTokens.ACTION_HEIGHT)
+              .onClick(() => this.editorVisible = false)
+            Button($r('app.string.confirm_action'), {
+              buttonStyle: ButtonStyleMode.EMPHASIZED, controlSize: ControlSize.NORMAL
+            })
+              .fontSize(UiTokens.BODY_SIZE)
+              .layoutWeight(1)
+              .height(UiTokens.ACTION_HEIGHT)
+              .id('taildrive-editor-confirm')
+              .enabled(!this.editorSubmitInFlight && !this.busy && this.editorContextCurrent())
+              .onClick(() => this.submitEditor())
+          }
+          .width('100%')
         }
         .width('100%')
+        .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 16, bottom: 24 })
       }
       .width('100%')
-      .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 16, bottom: 24 })
+      .height('100%')
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
       if (this.isSheetBlockedBySecurity(this.sessionController.editorTargetPath()) ||
         this.isEditorSheetBlockedBySecurity()) {
         this.SheetSecurityShield()
@@ -2437,65 +2444,72 @@ export struct TaildriveBrowser {
   @Builder
   private PreviewDownloadSheet() {
     Stack() {
-      Column({ space: 16 }) {
-        Text($r('app.string.taildrive_preview_download_title'))
-          .fontSize(UiTokens.TITLE_SIZE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('sys.color.font_primary'))
-          .width('100%')
-        Column({ space: 8 }) {
-          Text(this.sanitizeDisplayLabel(this.previewDownloadEntry.name))
-            .fontSize(16)
+      Scroll() {
+        Column({ space: 16 }) {
+          Text($r('app.string.taildrive_preview_download_title'))
+            .fontSize(UiTokens.TITLE_SIZE)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
             .width('100%')
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Row({ space: 8 }) {
-            Text(this.previewTypeText(this.previewDownloadEntry))
-              .fontSize(12)
-              .fontColor($r('sys.color.font_secondary'))
-              .maxLines(1)
+          Column({ space: 8 }) {
+            Text(this.sanitizeDisplayLabel(this.previewDownloadEntry.name))
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary'))
+              .width('100%')
+              .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.formatSize(this.previewDownloadEntry.size))
-              .fontSize(12)
-              .fontColor($r('sys.color.font_secondary'))
+            Row({ space: 8 }) {
+              Text(this.previewTypeText(this.previewDownloadEntry))
+                .fontSize(12)
+                .fontColor($r('sys.color.font_secondary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.formatSize(this.previewDownloadEntry.size))
+                .fontSize(12)
+                .fontColor($r('sys.color.font_secondary'))
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .padding(UiTokens.CARD_PADDING)
+          .backgroundColor($r('app.color.surface_subtle'))
+          .borderRadius(UiTokens.CARD_RADIUS)
+          Text($r('app.string.taildrive_preview_download_hint'))
+            .fontSize(13)
+            .fontColor($r('sys.color.font_secondary'))
+            .lineHeight(20)
+            .width('100%')
+          Row({ space: 12 }) {
+            Button($r('app.string.cancel_action'), {
+              buttonStyle: ButtonStyleMode.NORMAL, controlSize: ControlSize.NORMAL
+            })
+              .fontSize(UiTokens.BODY_SIZE)
+              .fontColor($r('sys.color.font_primary'))
+              .backgroundColor($r('sys.color.comp_background_primary'))
+              .layoutWeight(1)
+              .height(UiTokens.ACTION_HEIGHT)
+              .onClick(() => this.previewDownloadVisible = false)
+            Button($r('app.string.taildrive_preview_download_action'), {
+              buttonStyle: ButtonStyleMode.EMPHASIZED, controlSize: ControlSize.NORMAL
+            })
+              .fontSize(UiTokens.BODY_SIZE)
+              .layoutWeight(1)
+              .height(UiTokens.ACTION_HEIGHT)
+              .id('taildrive-preview-download-confirm')
+              .onClick(() => this.confirmPreviewDownload())
           }
           .width('100%')
         }
         .width('100%')
-        .padding(UiTokens.CARD_PADDING)
-        .backgroundColor($r('app.color.surface_subtle'))
-        .borderRadius(UiTokens.CARD_RADIUS)
-        Text($r('app.string.taildrive_preview_download_hint'))
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .lineHeight(20)
-          .width('100%')
-        Row({ space: 12 }) {
-          Button($r('app.string.cancel_action'), {
-            buttonStyle: ButtonStyleMode.NORMAL, controlSize: ControlSize.NORMAL
-          })
-            .fontSize(UiTokens.BODY_SIZE)
-            .fontColor($r('sys.color.font_primary'))
-            .backgroundColor($r('sys.color.comp_background_primary'))
-            .layoutWeight(1)
-            .height(UiTokens.ACTION_HEIGHT)
-            .onClick(() => this.previewDownloadVisible = false)
-          Button($r('app.string.taildrive_preview_download_action'), {
-            buttonStyle: ButtonStyleMode.EMPHASIZED, controlSize: ControlSize.NORMAL
-          })
-            .fontSize(UiTokens.BODY_SIZE)
-            .layoutWeight(1)
-            .height(UiTokens.ACTION_HEIGHT)
-            .id('taildrive-preview-download-confirm')
-            .onClick(() => this.confirmPreviewDownload())
-        }
-        .width('100%')
+        .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 16, bottom: 24 })
+        .id('taildrive-preview-download-sheet')
       }
       .width('100%')
-      .padding({ left: UiTokens.PAGE_PADDING, right: UiTokens.PAGE_PADDING, top: 16, bottom: 24 })
-      .id('taildrive-preview-download-sheet')
+      .height('100%')
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
       if (this.isSheetBlockedBySecurity(this.previewDownloadEntry.path.length > 0 ?
         this.previewDownloadEntry.path : this.path)) {
         this.SheetSecurityShield()
@@ -3675,7 +3689,7 @@ export struct TaildriveBrowser {
         .height(0)
         .id('taildrive-editor-sheet-host')
         .bindSheet($$this.editorVisible, this.EditorSheet(), {
-          height: '31%',
+          detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM],
           preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           dragBar: true,
@@ -3709,7 +3723,7 @@ export struct TaildriveBrowser {
         .height(0)
         .id('taildrive-preview-download-sheet-host')
         .bindSheet($$this.previewDownloadVisible, this.PreviewDownloadSheet(), {
-          height: '38%',
+          detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM],
           preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           dragBar: true,

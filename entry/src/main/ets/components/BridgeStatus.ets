@@ -5653,19 +5653,25 @@ export struct BridgeStatus {
   @Builder
   private MediaMethodContent() {
     Stack() {
-      Column({ space: 10 }) {
-        Text($r('app.string.media_method_message', this.mediaMethodSelectionPeerName()))
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .lineHeight(19)
-          .width('100%')
-          .margin({ bottom: 4 })
+      Scroll() {
+        Column({ space: 10 }) {
+          Text($r('app.string.media_method_message', this.mediaMethodSelectionPeerName()))
+            .fontSize(13)
+            .fontColor($r('sys.color.font_secondary'))
+            .lineHeight(19)
+            .width('100%')
+            .margin({ bottom: 4 })
 
-        this.HosPlayerMediaMethodRow()
+          this.HosPlayerMediaMethodRow()
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 2, bottom: 24 })
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 16, right: 16, top: 2, bottom: 24 })
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(LightAppearance.supports() ? Color.Transparent : $r('sys.color.background_secondary'))
       if (this.isSecurityCoverActive()) {
         this.SecurityCoverOverlay()
@@ -5737,28 +5743,34 @@ export struct BridgeStatus {
   @Builder
   private FileTransferMethodContent() {
     Stack() {
-      Column({ space: 10 }) {
-        Text($r('app.string.transfer_method_message', this.fileTransferSelectionPeerName()))
-          .fontSize(13)
-          .fontColor($r('sys.color.font_secondary'))
-          .lineHeight(19)
-          .width('100%')
-          .margin({ bottom: 4 })
+      Scroll() {
+        Column({ space: 10 }) {
+          Text($r('app.string.transfer_method_message', this.fileTransferSelectionPeerName()))
+            .fontSize(13)
+            .fontColor($r('sys.color.font_secondary'))
+            .lineHeight(19)
+            .width('100%')
+            .margin({ bottom: 4 })
 
-        if (this.fileTransferSelectionSupports('tailsend')) {
-          this.FileTransferMethodRow('tailsend',
-            $r('app.string.transfer_method_tailsend_title'),
-            $r('app.string.transfer_method_tailsend_description'), true)
+          if (this.fileTransferSelectionSupports('tailsend')) {
+            this.FileTransferMethodRow('tailsend',
+              $r('app.string.transfer_method_tailsend_title'),
+              $r('app.string.transfer_method_tailsend_description'), true)
+          }
+          if (this.fileTransferSelectionSupports('localsend')) {
+            this.FileTransferMethodRow('localsend',
+              $r('app.string.transfer_method_localsend_title'),
+              $r('app.string.transfer_method_localsend_description'), true)
+          }
         }
-        if (this.fileTransferSelectionSupports('localsend')) {
-          this.FileTransferMethodRow('localsend',
-            $r('app.string.transfer_method_localsend_title'),
-            $r('app.string.transfer_method_localsend_description'), true)
-        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 2, bottom: 24 })
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 16, right: 16, top: 2, bottom: 24 })
+      .align(Alignment.TopStart)
+      .scrollBar(BarState.Auto)
+      .edgeEffect(EdgeEffect.Spring)
       .backgroundColor(LightAppearance.supports() ? Color.Transparent : $r('sys.color.background_secondary'))
       if (this.isSecurityCoverActive()) {
         this.SecurityCoverOverlay()
@@ -11567,7 +11579,7 @@ export struct BridgeStatus {
         .height(0)
         .id('file-transfer-method-sheet-host')
         .bindSheet($$this.fileTransferMethodVisible, this.FileTransferMethodContent(), {
-          detents: ['42%', SheetSize.MEDIUM],
+          detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM],
           preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
@@ -11585,7 +11597,7 @@ export struct BridgeStatus {
         .height(0)
         .id('media-method-sheet-host')
         .bindSheet($$this.mediaMethodVisible, this.MediaMethodContent(), {
-          detents: ['42%', SheetSize.MEDIUM],
+          detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM],
           preferType: this.preferredSheetType(),
           mode: SheetMode.OVERLAY,
           scrollSizeMode: ScrollSizeMode.CONTINUOUS,
