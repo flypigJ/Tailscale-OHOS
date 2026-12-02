@@ -82,7 +82,7 @@ export class AppSecurityPreferences {
 
   static isPrivacyProtectionArmedSync(filesDir: string): boolean {
     const fallback: AppSecuritySettings = AppSecurityPreferences.loadFallback(filesDir);
-    return fallback.appLockEnabled || fallback.folderLockEnabled || fallback.lockedFolderPaths.length > 0;
+    return fallback.appLockEnabled;
   }
 
   static async saveAppLockEnabled(context: common.Context, enabled: boolean): Promise<void> {

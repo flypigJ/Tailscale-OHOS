@@ -117,7 +117,7 @@ test('upgrading armed installation syncs sentinel on load and corrupted sentinel
   const upgraded = await h.AppSecurityPreferences.load(h.context);
   assert.equal(upgraded.folderLockEnabled, true);
   assert.equal(h.mem.files.has(h.sentinelPath), true);
-  assert.equal(h.AppSecurityPreferences.isPrivacyProtectionArmedSync(h.context.filesDir), true);
+  assert.equal(h.AppSecurityPreferences.isPrivacyProtectionArmedSync(h.context.filesDir), false);
 
   for (const corruptedPayload of [
     '{corrupted-json',
@@ -146,6 +146,7 @@ test('cold-start security cover and window privacy transitions protect BridgeSta
     'loadSecurityPreferences',
     'isSecurityCoverActive',
     'onSecurityPrivacyStateChanged',
+    'isPathInsideLockedFolders',
     'currentWindowPrivacyRequired',
     'syncWindowPrivacyMode',
     'onAppLockRequiredChanged',
@@ -209,6 +210,9 @@ test('cold-start security cover and window privacy transitions protect BridgeSta
     appLockEnabled: false,
     folderLockEnabled: false,
     lockedFolderPaths: [],
+    activeNavigationId: 'home',
+    taildriveCurrentPath: '/',
+    taildriveProtectedSheetActive: false,
     appLockRequired: false,
     appLockAuthenticating: false,
     securitySettingsAuthenticating: false,
@@ -264,10 +268,55 @@ test('cold-start security cover and window privacy transitions protect BridgeSta
   assert.equal(c.nativeSettingsVisible, false);
   assert.equal(c.connectionDetailsVisible, false);
 
-  // Disarming locks clears privacy mode, while opening AuthKey input re-enables privacy mode.
+  // Disarming locks clears privacy mode, while enabling only folder lock allows screenshots outside locked folders.
   c.appLockEnabled = false;
   c.folderLockEnabled = false;
   c.appLockRequired = false;
+  appStorageMap.set('taildriveLockedFolderPaths', ['/tailnet/nas/secret']);
+  c.lockedFolderPaths = ['/tailnet/nas/secret'];
+  c.folderLockEnabled = true;
+  c.activeNavigationId = 'home';
+  c.taildriveCurrentPath = '/';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), false, 'folder lock on Home must allow screenshots');
+
+  c.activeNavigationId = 'settings';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), false, 'folder lock on Settings must allow screenshots');
+
+  c.activeNavigationId = 'files';
+  c.taildriveCurrentPath = '/tailnet/nas';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), false, 'unlocked parent folder must allow screenshots');
+
+  c.taildriveCurrentPath = '/tailnet/nas/secret';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), true, 'entering locked folder root enables privacy mode');
+
+  c.taildriveCurrentPath = '/tailnet/nas/secret/sub';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), true, 'entering locked folder descendant enables privacy mode');
+
+  c.activeNavigationId = 'settings';
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), false, 'leaving Files tab clears folder-only privacy mode');
+
+  c.activeNavigationId = 'files';
+  c.taildriveCurrentPath = '/tailnet/nas';
+  c.taildriveProtectedSheetActive = true;
+  c.onSecurityPrivacyStateChanged();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(privacyCalls.at(-1), true, 'sheet targeting locked child enables privacy mode');
+
+  c.taildriveProtectedSheetActive = false;
+  c.folderLockEnabled = false;
+  c.lockedFolderPaths = [];
   appStorageMap.set('taildriveLockedFolderPaths', []);
   c.onSecurityPrivacyStateChanged();
   await new Promise(resolve => setImmediate(resolve));

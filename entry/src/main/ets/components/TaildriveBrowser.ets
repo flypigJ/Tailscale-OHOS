@@ -196,7 +196,7 @@ export struct TaildriveBrowser {
   @State private selectedPaths: string[] = [];
   @State private viewMode: string = 'list';
   @State private retryAvailable: boolean = false;
-  @State private editorVisible: boolean = false;
+  @State @Watch('onProtectedSheetStateChanged') private editorVisible: boolean = false;
   @State private editorSubmitInFlight: boolean = false;
   @State private editorName: string = '';
   @State private editorOperation: string = 'mkdir';
@@ -205,11 +205,11 @@ export struct TaildriveBrowser {
   @State private folderSubmitInFlight: boolean = false;
   @State @Watch('onPreviewDownloadVisibilityChanged') private previewDownloadVisible: boolean = false;
   @State private previewDownloadEntry: TaildriveEntry = emptyTaildriveEntry();
-  @State private detailsVisible: boolean = false;
+  @State @Watch('onProtectedSheetStateChanged') private detailsVisible: boolean = false;
   @State private detailsLoading: boolean = false;
   @State private detailsReason: string = '';
   @State private detailEntry: TaildriveEntry = emptyTaildriveEntry();
-  @State private moveVisible: boolean = false;
+  @State @Watch('onProtectedSheetStateChanged') private moveVisible: boolean = false;
   @State private moveOperation: string = 'move';
   @State private moveTargetCount: number = 0;
   @State private moveLoading: boolean = false;
@@ -522,6 +522,8 @@ export struct TaildriveBrowser {
     this.clearUiTimers();
     clearTaildriveProgress();
     AppStorage.setOrCreate('taildriveUiBackActive', false);
+    AppStorage.setOrCreate('taildriveCurrentPath', '/');
+    AppStorage.setOrCreate('taildriveProtectedSheetActive', false);
   }
 
   private onConnectedChanged(): void {
@@ -538,10 +540,12 @@ export struct TaildriveBrowser {
 
   private onFolderLockEnabledChanged(): void {
     this.sessionController.onFolderLockEnabledChanged();
+    this.syncSecurityPrivacySurface();
   }
 
   private onLockedFolderPathsChanged(): void {
     this.sessionController.onLockedFolderPathsChanged();
+    this.syncSecurityPrivacySurface();
   }
 
   private onAppLockActiveChanged(): void {
@@ -573,6 +577,25 @@ export struct TaildriveBrowser {
 
   private onPreviewDownloadVisibilityChanged(): void {
     this.publishUiBackState();
+    this.syncSecurityPrivacySurface();
+  }
+
+  private onProtectedSheetStateChanged(): void {
+    this.syncSecurityPrivacySurface();
+  }
+
+  private syncSecurityPrivacySurface(): void {
+    AppStorage.setOrCreate('taildriveCurrentPath', this.path);
+    const sheetProtected: boolean = this.folderLockEnabled && (
+      (this.detailsVisible && this.sessionController.protectedFolderRoot(this.detailEntry.path).length > 0) ||
+      (this.previewDownloadVisible &&
+        this.sessionController.protectedFolderRoot(this.previewDownloadEntry.path).length > 0) ||
+      (this.moveVisible && (this.sessionController.protectedFolderRoot(this.movePath).length > 0 ||
+        !this.sessionController.hasMutationSourceAccess(this.path))) ||
+      (this.editorVisible &&
+        this.sessionController.protectedFolderRoot(this.sessionController.editorTargetPath()).length > 0)
+    );
+    AppStorage.setOrCreate('taildriveProtectedSheetActive', sheetProtected);
   }
 
   private context(): common.UIAbilityContext {
@@ -1357,6 +1380,7 @@ export struct TaildriveBrowser {
 
   private onPathChanged(): void {
     this.sessionController.onPathChanged();
+    this.syncSecurityPrivacySurface();
   }
 
   private previewTypeText(entry: TaildriveEntry): string {
@@ -1838,6 +1862,7 @@ export struct TaildriveBrowser {
   }
 
   private onMovePathChanged(): void {
+    this.syncSecurityPrivacySurface();
     this.scheduleUiTimer((): void => {
       this.movePathScroller.scrollEdge(Edge.End);
     }, 40);
@@ -1856,7 +1881,7 @@ export struct TaildriveBrowser {
   }
 
   private updateBackState(): void {
-    AppStorage.setOrCreate('taildriveCurrentPath', this.path);
+    this.syncSecurityPrivacySurface();
     this.publishUiBackState();
     this.scheduleUiTimer((): void => {
       this.breadcrumbScroller.scrollEdge(Edge.End);

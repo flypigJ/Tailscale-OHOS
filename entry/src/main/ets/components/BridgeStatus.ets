@@ -425,6 +425,9 @@ export struct BridgeStatus {
   @State @Watch('onSecurityPrivacyStateChanged') folderLockEnabled: boolean = false;
   @State @Watch('onSecurityPrivacyStateChanged') securityPreferencesReady: boolean = false;
   @StorageLink('taildriveLockedFolderPaths') @Watch('onSecurityPrivacyStateChanged') lockedFolderPaths: string[] = [];
+  @StorageLink('taildriveCurrentPath') @Watch('onSecurityPrivacyStateChanged') taildriveCurrentPath: string = '/';
+  @StorageLink('taildriveProtectedSheetActive') @Watch('onSecurityPrivacyStateChanged')
+  taildriveProtectedSheetActive: boolean = false;
   @State @Watch('onAppLockRequiredChanged') appLockRequired: boolean = false;
   @State appLockAuthenticating: boolean = false;
   @State securitySettingsAuthenticating: boolean = false;
@@ -1471,6 +1474,21 @@ export struct BridgeStatus {
     this.syncWindowPrivacyMode();
   }
 
+  private isPathInsideLockedFolders(targetPath: string, lockedPaths: string[]): boolean {
+    const cleanTarget: string = typeof targetPath === 'string' ? targetPath.trim().replace(/\/+$/, '') : '';
+    if (cleanTarget.length <= 1 || !cleanTarget.startsWith('/')) {
+      return false;
+    }
+    return lockedPaths.some((entry: string) => {
+      if (typeof entry !== 'string') {
+        return false;
+      }
+      const root: string = entry.trim().replace(/\/+$/, '');
+      return root.length > 1 && root.startsWith('/') &&
+        (cleanTarget === root || cleanTarget.startsWith(`${root}/`));
+    });
+  }
+
   private currentWindowPrivacyRequired(filesDir: string): boolean {
     if (!this.securityPreferencesReady) {
       try {
@@ -1483,10 +1501,21 @@ export struct BridgeStatus {
     const storedPaths: string[] | undefined = typeof AppStorage !== 'undefined' &&
       typeof AppStorage.get === 'function' ?
       AppStorage.get<string[]>('taildriveLockedFolderPaths') : undefined;
-    const appStorageLockedCount: number = Array.isArray(storedPaths) ? storedPaths.length : 0;
-    const localLockedCount: number = Array.isArray(this.lockedFolderPaths) ? this.lockedFolderPaths.length : 0;
-    return this.appLockEnabled || this.folderLockEnabled || localLockedCount > 0 ||
-      appStorageLockedCount > 0 || this.appLockRequired || this.authKeyLoginVisible;
+    const effectiveLockedPaths: string[] = Array.isArray(storedPaths) && storedPaths.length > 0 ?
+      storedPaths : (Array.isArray(this.lockedFolderPaths) ? this.lockedFolderPaths : []);
+    const storedCurrentPath: string | undefined = typeof AppStorage !== 'undefined' &&
+      typeof AppStorage.get === 'function' ?
+      AppStorage.get<string>('taildriveCurrentPath') : undefined;
+    const currentFilesPath: string = typeof this.taildriveCurrentPath === 'string' &&
+      this.taildriveCurrentPath.length > 0 ? this.taildriveCurrentPath : (storedCurrentPath ?? '/');
+    const storedProtectedSheet: boolean | undefined = typeof AppStorage !== 'undefined' &&
+      typeof AppStorage.get === 'function' ?
+      AppStorage.get<boolean>('taildriveProtectedSheetActive') : undefined;
+    const protectedSheet: boolean = Boolean(this.taildriveProtectedSheetActive) || Boolean(storedProtectedSheet);
+    const inLockedFolderView: boolean = this.folderLockEnabled &&
+      this.activeNavigationId === 'files' &&
+      (this.isPathInsideLockedFolders(currentFilesPath, effectiveLockedPaths) || protectedSheet);
+    return this.appLockEnabled || inLockedFolderView || this.appLockRequired || this.authKeyLoginVisible;
   }
 
   private syncWindowPrivacyMode(): void {
@@ -1861,6 +1890,9 @@ export struct BridgeStatus {
       this.navigationRevision++;
     }
     this.activeNavigationId = selectedId;
+    if (typeof this.syncWindowPrivacyMode === 'function') {
+      this.syncWindowPrivacyMode();
+    }
     this.settingsDetailActive = selectedId === 'settings' && this.settingsPathStack.size() > 0;
     this.activeTab = selectedIndex;
     this.publishFilesTabActive(selectedIndex);
@@ -1904,6 +1936,9 @@ export struct BridgeStatus {
       this.navigationRevision++;
     }
     this.activeNavigationId = id;
+    if (typeof this.syncWindowPrivacyMode === 'function') {
+      this.syncWindowPrivacyMode();
+    }
     if (id === 'settings') {
       // A tab swipe is a navigation to the Settings home, not a restore of
       // the previously open second-level settings destination.
