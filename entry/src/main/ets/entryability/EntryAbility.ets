@@ -137,6 +137,9 @@ export default class EntryAbility extends UIAbility {
           return;
         }
         this.appShellContentReady = true;
+        if (this.mainWindow !== undefined && typeof this.mainWindow.getUIContext === 'function') {
+          void ExperimentalBackgroundService.instance().restorePersisted(this.mainWindow.getUIContext());
+        }
         // The application color-mode API requires a created window and loaded content.
         this.applyPersonalizationColorMode();
         this.pendingAppShellFeatureActions.forEach((featureAction: AppShellFeatureAction) => {

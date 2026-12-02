@@ -327,3 +327,88 @@ test('ModeRow uses single object-literal pass-by-reference and every mode turns 
     assert.equal(f.records.filter(r => r[2] === `experiment_stopped_${mode}`).length, 1);
   }
 });
+
+test('enabled background keep-alive modes persist across shutdown/restart and keep everyday-use warning copy', async () => {
+  const mem = new Map();
+  const fds = new Map();
+  let nextFd = 1;
+  const records = [];
+  const fullFileIo = {
+    OpenMode: { CREATE: 1, TRUNC: 2, WRITE_ONLY: 4 },
+    accessSync: p => mem.has(p),
+    readTextSync: p => mem.get(p) ?? '',
+    openSync: p => { const fd = nextFd++; fds.set(fd, { path: p, chunks: [] }); return { fd }; },
+    writeSync: (fd, text) => { fds.get(fd).chunks.push(text); return text.length; },
+    fsyncSync: () => {},
+    closeSync: fd => { const rec = fds.get(fd); mem.set(rec.path, rec.chunks.join('')); fds.delete(fd); },
+    renameSync: (from, to) => { mem.set(to, mem.get(from) ?? ''); mem.delete(from); }
+  };
+
+  const makeBox = () => ({
+    Date: { now: () => 2000 },
+    fileIo: fullFileIo,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    PipTrafficChart: class { update() {} dispose() {} },
+    DiagnosticEventStore: { record: (...args) => records.push(args) },
+    SimulatedDownload: class { async start() {} async stop() {} },
+    backgroundTaskManager: {
+      ContinuousTaskRequest: class {},
+      BackgroundTaskMode: { MODE_AUDIO_PLAYBACK: 2, MODE_DATA_TRANSFER: 1 },
+      BackgroundTaskSubmode: { SUBMODE_NORMAL_NOTIFICATION: 2, SUBMODE_LIVE_VIEW_NOTIFICATION: 3 },
+      on() {}, off() {},
+      startBackgroundRunning: async () => ({ notificationId: 10, continuousTaskId: 20 }),
+      stopBackgroundRunning: async () => {},
+      getAllContinuousTasks: async () => []
+    },
+    wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 }, getWantAgent: async () => ({}) },
+    audio: {
+      AudioSamplingRate: { SAMPLE_RATE_48000: 48000 }, AudioChannel: { CHANNEL_2: 2 },
+      AudioSampleFormat: { SAMPLE_FORMAT_S16LE: 1 }, AudioEncodingType: { ENCODING_TYPE_RAW: 0 },
+      StreamUsage: { STREAM_USAGE_NAVIGATION: 13 }, AudioDataCallbackResult: { VALID: 0 },
+      AudioConcurrencyMode: { CONCURRENCY_MIX_WITH_OTHERS: 1 },
+      getAudioManager: () => ({ getSessionManager: () => ({ activateAudioSession: async () => {}, deactivateAudioSession: async () => {} }) }),
+      createAudioRenderer: async () => ({ on() {}, off() {}, start: async () => {}, stop: async () => {}, release: async () => {} })
+    },
+    PiPWindow: { isPiPEnabled: () => true, PiPTemplateType: { VIDEO_PLAY: 0 }, PiPState: { ABOUT_TO_START: 1, STARTED: 2, STOPPED: 4, ERROR: 6 },
+      create: async () => ({ on() {}, off() {}, setAutoStartEnabled() {}, updateContentSize() {}, startPiP: async () => {}, stopPiP: async () => {}, isPiPActive: async () => true }) },
+    typeNode: { createNode: () => ({ dispose() {} }) },
+    XComponentController: class {}, XComponentType: { SURFACE: 0 },
+    notificationManager: { SlotType: { LIVE_VIEW: 1 }, ContentType: { NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW: 1 }, publish: async () => {} }
+  });
+
+  const box1 = makeBox();
+  vm.runInNewContext(trafficJs + '\n' + js + '\nglobalThis.Service = ExperimentalBackgroundService;', box1);
+  const s1 = box1.Service.instance();
+  s1.initialize({ filesDir: '/files', resourceManager: { getStringByNameSync: () => 'Keep-alive' } });
+  await s1.setEnabled('download', true, {});
+  await s1.setEnabled('pip', true, {});
+  assert.deepEqual(JSON.parse(mem.get('/files/experimental-background-v1.json')).modes, ['pip', 'download']);
+
+  s1.shutdown();
+  await flush();
+  assert.equal(s1.isActive('download'), false);
+  assert.equal(s1.isActive('pip'), false);
+
+  const box2 = makeBox();
+  vm.runInNewContext(trafficJs + '\n' + js + '\nglobalThis.Service = ExperimentalBackgroundService;', box2);
+  const s2 = box2.Service.instance();
+  s2.initialize({ filesDir: '/files', resourceManager: { getStringByNameSync: () => 'Keep-alive' } });
+  await s2.restorePersisted({});
+  assert.equal(s2.isActive('pip'), true);
+  assert.equal(s2.isActive('download'), true);
+  assert.equal(s2.isActive('audio'), false);
+
+  await s2.setEnabled('pip', false, {});
+  assert.deepEqual(JSON.parse(mem.get('/files/experimental-background-v1.json')).modes, ['download']);
+
+  const zhStrings = JSON.parse(readFileSync(new URL('../entry/src/main/resources/zh_CN/element/string.json', import.meta.url), 'utf8')).string;
+  const enStrings = JSON.parse(readFileSync(new URL('../entry/src/main/resources/base/element/string.json', import.meta.url), 'utf8')).string;
+  const zhVal = name => zhStrings.find(x => x.name === name)?.value ?? '';
+  const enVal = name => enStrings.find(x => x.name === name)?.value ?? '';
+  assert.match(zhVal('background_running_builtin_body'), /日常使用无需开启（遇到频繁杀后台再开启）/);
+  assert.match(zhVal('background_running_tips'), /日常使用无需开启（遇到频繁杀后台再开启）/);
+  assert.doesNotMatch(zhVal('background_running_note_session'), /重启后自动关闭/);
+  assert.match(enVal('background_running_builtin_body'), /Not needed for everyday use/);
+  assert.doesNotMatch(enVal('background_running_note_session'), /resets on restart/);
+});

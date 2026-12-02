@@ -12,7 +12,15 @@ import { PipTrafficHistory, PipTrafficRate } from './PipTrafficHistory';
 
 export type ExperimentalBackgroundMode = 'pip' | 'audio' | 'download';
 
-/** Session-only experimental controls owned by EntryAbility, independent of settings view lifetime. */
+const PERSISTED_MODES_FILE: string = 'experimental-background-v1.json';
+const EXPERIMENTAL_MODES: ExperimentalBackgroundMode[] = ['pip', 'audio', 'download'];
+
+interface PersistedBackgroundModes {
+  schemaVersion?: number;
+  modes?: string[];
+}
+
+/** Persistent keep-alive controls owned by EntryAbility, independent of settings view lifetime. */
 export class ExperimentalBackgroundService {
   private static shared: ExperimentalBackgroundService = new ExperimentalBackgroundService();
   private context?: common.UIAbilityContext;
@@ -21,6 +29,7 @@ export class ExperimentalBackgroundService {
   private queue: Promise<void> = Promise.resolve();
   private listeners: Set<() => void> = new Set<() => void>();
   private active: Set<ExperimentalBackgroundMode> = new Set<ExperimentalBackgroundMode>();
+  private persisted: Set<ExperimentalBackgroundMode> = new Set<ExperimentalBackgroundMode>();
   private tasks: Map<ExperimentalBackgroundMode, backgroundTaskManager.ContinuousTaskNotification> =
     new Map<ExperimentalBackgroundMode, backgroundTaskManager.ContinuousTaskNotification>();
   private pendingTask: boolean = false;
@@ -41,6 +50,7 @@ export class ExperimentalBackgroundService {
     this.context = context;
     this.closed = false;
     this.generation++;
+    this.loadPersistedModes();
     try { backgroundTaskManager.on('continuousTaskCancel', this.cancelCallback); }
     catch (error) { this.errorCode = (error as BusinessError).code ?? -1; }
   }
@@ -50,12 +60,43 @@ export class ExperimentalBackgroundService {
   subscribe(callback: () => void): void { this.listeners.add(callback); }
   unsubscribe(callback: () => void): void { this.listeners.delete(callback); }
 
+  restorePersisted(ui: UIContext): Promise<void> {
+    const generation: number = this.generation;
+    return this.enqueue(async () => {
+      if (this.closed || generation !== this.generation || this.persisted.size === 0) return;
+      for (const mode of EXPERIMENTAL_MODES) {
+        if (this.closed || generation !== this.generation) return;
+        if (!this.persisted.has(mode) || this.active.has(mode)) continue;
+        try {
+          await this.startMode(mode, ui);
+          if (this.closed || generation !== this.generation) {
+            await this.stopMode(mode);
+            return;
+          }
+          this.active.add(mode);
+          this.record('experiment_restored_' + mode);
+        } catch (error) {
+          this.errorCode = (error as BusinessError).code ?? -1;
+          this.record('experiment_restore_failed_' + mode, this.errorCode);
+          await this.stopMode(mode);
+        }
+      }
+      this.notify();
+    });
+  }
+
   setEnabled(mode: ExperimentalBackgroundMode, enabled: boolean, ui: UIContext): Promise<void> {
     const generation: number = this.generation;
     return this.enqueue(async () => {
       if (this.closed || generation !== this.generation) return;
       this.errorCode = 0;
-      if (enabled && this.active.has(mode)) return;
+      if (enabled && this.active.has(mode)) {
+        if (!this.persisted.has(mode)) {
+          this.persisted.add(mode);
+          this.savePersistedModes();
+        }
+        return;
+      }
       try {
         if (enabled) {
           await this.startMode(mode, ui);
@@ -64,8 +105,14 @@ export class ExperimentalBackgroundService {
             return;
           }
           this.active.add(mode);
+          this.persisted.add(mode);
+          this.savePersistedModes();
         } else {
           await this.stopMode(mode);
+          if (!this.active.has(mode)) {
+            this.persisted.delete(mode);
+            this.savePersistedModes();
+          }
         }
         this.record(enabled ? 'experiment_started_' + mode : 'experiment_stopped_' + mode);
       } catch (error) {
@@ -74,6 +121,62 @@ export class ExperimentalBackgroundService {
         await this.stopMode(mode);
       } finally { this.notify(); }
     });
+  }
+
+  private persistedFilePath(): string {
+    const dir: string = this.context?.filesDir ?? '';
+    return dir.length > 0 ? `${dir}/${PERSISTED_MODES_FILE}` : '';
+  }
+
+  private loadPersistedModes(): void {
+    this.persisted.clear();
+    const path: string = this.persistedFilePath();
+    if (path.length === 0 || typeof fileIo.accessSync !== 'function' ||
+      typeof fileIo.readTextSync !== 'function') {
+      return;
+    }
+    try {
+      if (!fileIo.accessSync(path)) return;
+      const raw: string = fileIo.readTextSync(path);
+      if (raw.trim().length === 0) return;
+      const parsed: PersistedBackgroundModes = JSON.parse(raw) as PersistedBackgroundModes;
+      if (parsed === null || typeof parsed !== 'object' || !Array.isArray(parsed.modes)) return;
+      for (const item of parsed.modes) {
+        if (item === 'pip' || item === 'audio' || item === 'download') {
+          this.persisted.add(item);
+        }
+      }
+    } catch (_error) {
+      this.persisted.clear();
+    }
+  }
+
+  private savePersistedModes(): void {
+    const path: string = this.persistedFilePath();
+    if (path.length === 0 || typeof fileIo.openSync !== 'function' ||
+      typeof fileIo.writeSync !== 'function' || typeof fileIo.closeSync !== 'function' ||
+      typeof fileIo.renameSync !== 'function') {
+      return;
+    }
+    const modes: ExperimentalBackgroundMode[] = [];
+    for (const mode of EXPERIMENTAL_MODES) {
+      if (this.persisted.has(mode)) modes.push(mode);
+    }
+    const payload: PersistedBackgroundModes = { schemaVersion: 1, modes: modes };
+    const tmpPath: string = `${path}.tmp`;
+    let file: fileIo.File | undefined;
+    try {
+      file = fileIo.openSync(tmpPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      fileIo.writeSync(file.fd, JSON.stringify(payload));
+      if (typeof fileIo.fsyncSync === 'function') fileIo.fsyncSync(file.fd);
+      fileIo.closeSync(file.fd);
+      file = undefined;
+      fileIo.renameSync(tmpPath, path);
+    } catch (_error) {
+      if (file !== undefined) {
+        try { fileIo.closeSync(file.fd); } catch (_closeError) {}
+      }
+    }
   }
 
   shutdown(): void {
