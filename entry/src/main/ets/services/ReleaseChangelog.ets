@@ -20,6 +20,24 @@ export interface ReleaseChangelogDefinition {
 
 export const RELEASE_CHANGELOG_ENTRIES: ReleaseChangelogDefinition[] = [
   {
+    versionName: '2.1.0',
+    versionCode: 200000010,
+    releaseDateZh: '2026年12月5日',
+    releaseDateEn: 'December 5, 2026',
+    changesZh: [
+      '尝试适配平板、PC',
+      '优化 VPN 冷启动速度与后台连接稳定性',
+      '优化 MagicDNS 的降级恢复逻辑',
+      '优化文件夹锁防截屏保护'
+    ],
+    changesEn: [
+      'Initial tablet and PC layout adaptation',
+      'Improved VPN cold-start speed and background connection stability',
+      'Improved MagicDNS fallback and recovery logic',
+      'Refined folder-lock screenshot protection'
+    ]
+  },
+  {
     versionName: '2.0.0',
     versionCode: 200000000,
     releaseDateZh: '2026年11月22日',
