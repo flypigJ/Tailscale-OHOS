@@ -30,6 +30,7 @@ function fixture() {
   const state = new Proxy({
     peerSnapshotInFlight: false, peerSnapshotRequestId: 0, destroying: false, backendStopInFlight: false,
     explicitStopRequested: false, dnsRebuildInFlight: false, statusUpdateInFlight: false,
+    uiInBackground: false, backgroundStatusTick: 0,
     statusTimer: -1, taildropRequestTimer: -1, taildropIncomingTimer: -1,
     dnsObserver: { start() {}, refresh() {} }, processBackendStopRequest: () => false,
     writePeerSnapshot: (...args) => writes.push(args),

@@ -194,6 +194,7 @@ test('createProbeTun degrades gracefully to a running VPN tunnel when PhysicalDn
     ControlServerConfig: { load: () => ({ confirmed: true, controlURL: 'https://controlplane.tailscale.com' }) },
     ControlServerPresets: { ensure: () => ({ servers: [] }) },
     AccountProfiles: { token: () => 'default:0' },
+    VpnAutoRecovery: { systemVpnPresent: async () => false },
     TailnetDnsPreferences: { enabled: () => true },
     DnsSettingsStore: {
       load: () => ({ enabled: false, primary: '', secondary: '', searchDomains: [] }),
@@ -281,6 +282,7 @@ test('createProbeTun degrades gracefully when PhysicalDnsService.read throws', a
     ControlServerConfig: { load: () => ({ confirmed: true, controlURL: 'https://controlplane.tailscale.com' }) },
     ControlServerPresets: { ensure: () => ({ servers: [] }) },
     AccountProfiles: { token: () => 'default:0' },
+    VpnAutoRecovery: { systemVpnPresent: async () => false },
     TailnetDnsPreferences: { enabled: () => true },
     DnsSettingsStore: {
       load: () => ({ enabled: false, primary: '', secondary: '', searchDomains: [] }),

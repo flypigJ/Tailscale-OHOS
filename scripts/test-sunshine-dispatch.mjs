@@ -18,7 +18,7 @@ test('Sunshine requests dispatch while the slow backend snapshot remains pending
   vm.runInContext(stripTypeScriptTypes(method), context);
   const state = new Proxy({ statusTimer: -1, taildropRequestTimer: -1, taildropIncomingTimer: -1,
     destroying: false, backendStopInFlight: false, explicitStopRequested: false, dnsRebuildInFlight: false,
-    statusUpdateInFlight: false, context: { filesDir: '/fixture' },
+    statusUpdateInFlight: false, uiInBackground: false, backgroundStatusTick: 0, context: { filesDir: '/fixture' },
     dnsObserver: { start() {}, refresh() {} }, processBackendStopRequest: () => false,
     processSunshineProbeRequest: () => calls.push('sunshine')
   }, { get: (target, key) => key in target ? target[key] : () => {} });
