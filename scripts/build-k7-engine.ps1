@@ -49,12 +49,14 @@ try{
   $selected=((& $go -C $bridge list -m -json tailscale.com)-join "`n")|ConvertFrom-Json
   if($LASTEXITCODE -ne 0 -or $selected.Version -cne 'v1.104.5' -or [IO.Path]::GetFullPath($selected.Replace.Dir) -cne [IO.Path]::GetFullPath($inputs.vendorRoot)){throw 'Wrong selected Tailscale source'}
   $library=Join-Path $output 'libtailscale_go.so';$header=Join-Path $output 'libtailscale_go.h'
-    $omitTags='ts_omit_advertiseexitnode,ts_omit_advertiseroutes,ts_omit_appconnectors,ts_omit_aws,ts_omit_bird,ts_omit_captiveportal,ts_omit_capture,ts_omit_cliconndiag,ts_omit_clientmetrics,ts_omit_clientupdate,ts_omit_cloud,ts_omit_colorable,ts_omit_completion,ts_omit_completion_scripts,ts_omit_conn25,ts_omit_connreject,ts_omit_dbus,ts_omit_debug,ts_omit_debugeventbus,ts_omit_debugportmapper,ts_omit_desktop_sessions,ts_omit_doctor,ts_omit_flashappliance,ts_omit_hujsonconf,ts_omit_identityfederation,ts_omit_iptables,ts_omit_kube,ts_omit_linkspeed,ts_omit_linuxdnsfight,ts_omit_logtail,ts_omit_netlog,ts_omit_networkmanager,ts_omit_osrouter,ts_omit_outboundproxy,ts_omit_portlist,ts_omit_posture,ts_omit_qrcodes,ts_omit_relayserver,ts_omit_remoteconfig,ts_omit_resolved,ts_omit_routecheck,ts_omit_runtimemetrics,ts_omit_sdnotify,ts_omit_serviceclientprefs,ts_omit_ssh,ts_omit_synology,ts_omit_syslog,ts_omit_syspolicy,ts_omit_systray,ts_omit_tailnetlock,ts_omit_tap,ts_omit_tpm,ts_omit_tundevstats,ts_omit_unixsocketidentity,ts_omit_wakeonlan,ts_omit_webbrowser,ts_omit_webclient'
+  $omitTagList=@(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'engine-omit-tags.txt') | ForEach-Object { ($_ -replace '#.*$','').Trim() } | Where-Object { $_ })
+  if($omitTagList.Count -eq 0 -or ($omitTagList -contains 'ts_omit_tailnetlock')){throw 'Invalid engine omit tags configuration'}
+  $omitTags=$omitTagList -join ','
   $flags="-extldflags=-Wl,-soname,libtailscale_go.so,--build-id=sha1,-z,relro,-z,now,-z,noexecstack -X tailscale.com/version.longStamp=1.104.5 -X tailscale.com/version.shortStamp=1.104.5 -X main.pathDiagnosticBuild=$diagnosticId"
   & $go -C $bridge build -p 2 -mod=readonly "-tags=$omitTags" -buildmode=c-shared -trimpath -buildvcs=false "-ldflags=$flags" -o $library .
   if($LASTEXITCODE -ne 0){throw 'Native engine compilation failed'}
   $metadata=(& $go version -m $library)-join "`n"
-  if($LASTEXITCODE -ne 0 -or $metadata -notmatch ': go1\.27\.3' -or $metadata -notmatch 'tailscale.com\s+v1\.104\.5' -or $metadata -notmatch 'GOOS=openharmony' -or $metadata -notmatch 'GOARCH=arm64'){throw 'Engine metadata mismatch'}
+  if($LASTEXITCODE -ne 0 -or $metadata -notmatch ': go1\.27\.3' -or $metadata -notmatch 'tailscale.com\s+v1\.104\.5' -or $metadata -notmatch 'GOOS=openharmony' -or $metadata -notmatch 'GOARCH=arm64' -or $metadata -match '\bts_omit_tailnetlock\b'){throw 'Engine metadata mismatch'}
   $receipt.productionAbiExports=Assert-EngineCAbi (Get-EngineSourceHeader $bridge) (Get-Content -Raw $header)
   if($receipt.productionAbiExports -ne 45){throw 'Unexpected production ABI (K0 41 + D1 query + D2 DNS runtime + live peer snapshot + memory trim)'}
   foreach($file in $sourceFiles){if((Get-FileHash -LiteralPath (Join-Path $projectRoot $file.path)).Hash -cne $file.sha256){throw 'Bridge changed during build'}}

@@ -22,7 +22,7 @@ function fixture(t) {
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(target, text, { mode: 0o755 });
   };
-  for (const name of ['build.sh', 'build-go.sh', 'verify-sdk-baseline.cjs']) {
+  for (const name of ['build.sh', 'build-go.sh', 'verify-sdk-baseline.cjs', 'engine-omit-tags.txt']) {
     put(`scripts/${name}`, readFileSync(path.join(scripts, name), 'utf8'));
   }
   const git = (cwd, args) => {
@@ -88,6 +88,8 @@ test('qualified inputs build repeatedly without rewriting sources and copy both 
     assert.equal(readFileSync(path.join(f.root, 'entry/libs/arm64-v8a/libtailscale_go.h'), 'utf8'), 'header');
     const goArgs = readFileSync(path.join(f.root, 'go-args.txt'), 'utf8');
     assert.match(goArgs, /longStamp=1\.104\.5.*shortStamp=1\.104\.5/);
+    assert.match(goArgs, /^-tags=ts_omit_advertiseexitnode,/m);
+    assert.doesNotMatch(goArgs, /ts_omit_tailnetlock/);
     assert.match(goArgs, /-extldflags=-Wl,-soname,libtailscale_go\.so,--build-id=sha1,-z,relro,-z,now,-z,noexecstack\b/);
     assert.match(goArgs, /CC=.*-fstack-protector-strong/);
     assert.match(goArgs, /CXX=.*-fstack-protector-strong/);
@@ -152,4 +154,14 @@ printf '%s\\n' "$PWD" "$@" "NODE_PATH=\${NODE_PATH:-}" > "$GO_BUILD_LOG"
   assert.match(args, /debuggable=true/);
   assert.match(args, /NODE_PATH=\n$/);
   assert.ok(args.split('\n')[0].endsWith(path.basename(f.root)));
+});
+
+test('tailnetlock omit tag fails closed before compiling', t => {
+  const f = fixture(t);
+  const currentTags = readFileSync(path.join(f.root, 'scripts/engine-omit-tags.txt'), 'utf8');
+  f.put('scripts/engine-omit-tags.txt', `${currentTags.trimEnd()}\nts_omit_tailnetlock\n`);
+  const result = f.run();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Invalid engine omit tags configuration/);
+  assert.equal(existsSync(path.join(f.root, 'go-args.txt')), false);
 });

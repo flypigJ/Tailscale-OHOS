@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/feature/buildfeatures"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
@@ -451,5 +452,11 @@ func TestPeerHostinfoCacheDeduplicatesEmptyModelAndNegativeResponsesPerGeneratio
 	}
 	if got := failingCalls.Load(); got != 3 {
 		t.Fatalf("failing WhoIsNodeKey calls after generation bump = %d, want 3", got)
+	}
+}
+
+func TestTailnetLockFeatureEnabled(t *testing.T) {
+	if !buildfeatures.HasTailnetLock {
+		t.Fatal("Tailnet Lock signature verification must remain enabled")
 	}
 }

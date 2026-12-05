@@ -80,8 +80,22 @@ export GOPROXY="${GOPROXY:-https://goproxy.cn,https://proxy.golang.org,direct}"
 export CC="\"$clang\" --target=aarch64-linux-ohos --sysroot=\"$sysroot\" -D__MUSL__ -fstack-protector-strong"
 export CXX="\"$clangxx\" --target=aarch64-linux-ohos --sysroot=\"$sysroot\" -D__MUSL__ -fstack-protector-strong"
 
+omit_tags_file="$project_root/scripts/engine-omit-tags.txt"
+[[ -f "$omit_tags_file" ]] || { echo "Missing engine omit tags: $omit_tags_file" >&2; exit 1; }
+omit_tags=""
+while IFS= read -r raw_tag || [[ -n "$raw_tag" ]]; do
+  tag="${raw_tag%%#*}"
+  tag="${tag//[[:space:]]/}"
+  [[ -z "$tag" ]] && continue
+  omit_tags="${omit_tags:+$omit_tags,}$tag"
+done < "$omit_tags_file"
+if [[ -z "$omit_tags" || ",$omit_tags," == *",ts_omit_tailnetlock,"* ]]; then
+  echo "Invalid engine omit tags configuration." >&2
+  exit 1
+fi
+
 cd "$project_root/native/go_bridge"
-go build -p 2 -mod=readonly -buildmode=c-shared -trimpath -buildvcs=false \
+go build -p 2 -mod=readonly "-tags=$omit_tags" -buildmode=c-shared -trimpath -buildvcs=false \
   -ldflags="-extldflags=-Wl,-soname,libtailscale_go.so,--build-id=sha1,-z,relro,-z,now,-z,noexecstack -X tailscale.com/version.longStamp=1.104.5 -X tailscale.com/version.shortStamp=1.104.5" \
   -o "$output_dir/libtailscale_go.so" .
 
