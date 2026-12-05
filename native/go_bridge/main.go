@@ -82,9 +82,9 @@ func TSBackendStop() *C.char {
 }
 
 //export TSBackendTrimMemory
-func TSBackendTrimMemory() *C.char {
+func TSBackendTrimMemory(force C.int) *C.char {
 	return C.CString(guardExportString("TSBackendTrimMemory", fallbackBackendTrimMemory, func() string {
-		return memoryTrimResult(harmonyMemoryTrimmer.trimNow(true))
+		return memoryTrimResult(harmonyMemoryTrimmer.trimNow(force != 0))
 	}))
 }
 

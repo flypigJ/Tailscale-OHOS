@@ -13,8 +13,17 @@ import { DiagnosticEventStore } from './DiagnosticEventStore';
 const EVICT_COOLDOWN_MS: number = 15000;
 const PRESSURE_DEDUP_MS: number = 1000;
 const BACKGROUND_IDLE_TRIM_MS: number = 120000;
+const VPN_STATUS_FRESH_MS: number = 15000;
+const VPN_CONNECT_INTENT_GRACE_MS: number = 60000;
 const UI_FOREGROUND_STATE_FILE: string = 'ui-foreground.txt';
+const VPN_PROBE_STATUS_FILE: string = 'vpn-probe-status.txt';
+const VPN_CONNECT_INTENT_FILE: string = 'vpn-connect-intent.json';
 const EVICT_TARGETS: string[] = ['libtailscale_go.so', 'libtailscale_ohos.so'];
+
+interface VpnConnectIntentSnapshot {
+  desired?: boolean;
+  requestedAtMs?: number;
+}
 
 /** Coordinates non-blocking Go heap trimming and cold native page eviction. */
 export class ProcessMemoryRelief {
@@ -85,7 +94,7 @@ export class ProcessMemoryRelief {
     this.settleTimer = setTimeout((): void => {
       this.settleTimer = -1;
       if (!this.disposed) {
-        this.relieve('settle', true);
+        this.relieve('settle', false, true);
       }
     }, delayMs);
   }
@@ -106,17 +115,23 @@ export class ProcessMemoryRelief {
     }
     if (this.source === 'ui') {
       this.writeUiForegroundState(false);
-      this.startBackgroundTrimTimer();
+      if (this.isVpnActive()) {
+        this.startBackgroundTrimTimer();
+      } else {
+        this.stopBackgroundTrimTimer();
+      }
     }
-    this.relieve('background', true);
+    this.relieve('background', false, true);
   }
 
   private startBackgroundTrimTimer(): void {
     this.stopBackgroundTrimTimer();
     this.backgroundTrimTimer = setInterval((): void => {
-      if (!this.disposed) {
-        this.relieve('background_idle', false);
+      if (this.disposed || !this.isVpnActive()) {
+        this.stopBackgroundTrimTimer();
+        return;
       }
+      this.relieve('background_idle', false, false);
     }, BACKGROUND_IDLE_TRIM_MS);
   }
 
@@ -125,6 +140,43 @@ export class ProcessMemoryRelief {
       clearInterval(this.backgroundTrimTimer);
       this.backgroundTrimTimer = -1;
     }
+  }
+
+  private isVpnActive(): boolean {
+    if (this.filesDir.length === 0) {
+      return false;
+    }
+    const now: number = Date.now();
+    try {
+      const status: string = fileIo.readTextSync(`${this.filesDir}/${VPN_PROBE_STATUS_FILE}`);
+      const hbMatch: RegExpMatchArray | null = status.match(/(?:^|[\s|])heartbeatMs=(\d+)(?=[\s|]|$)/);
+      if (hbMatch !== null) {
+        const heartbeatMs: number = Number(hbMatch[1]);
+        const ageMs: number = now - heartbeatMs;
+        const normalized: string = status.toLowerCase();
+        if (Number.isSafeInteger(heartbeatMs) && ageMs >= 0 && ageMs <= VPN_STATUS_FRESH_MS &&
+          /(?:^|[\s|])state=running(?=[\s|]|$)/.test(normalized) &&
+          /(?:^|[\s|])tun=true(?=[\s|]|$)/.test(normalized)) {
+          return true;
+        }
+      }
+    } catch (_error) {
+      // Missing or transiently replaced status file falls back to connect intent.
+    }
+    try {
+      const intent = JSON.parse(
+        fileIo.readTextSync(`${this.filesDir}/${VPN_CONNECT_INTENT_FILE}`)) as VpnConnectIntentSnapshot;
+      if (intent.desired === true && typeof intent.requestedAtMs === 'number' &&
+        Number.isSafeInteger(intent.requestedAtMs)) {
+        const ageMs: number = now - intent.requestedAtMs;
+        if (ageMs >= 0 && ageMs <= VPN_CONNECT_INTENT_GRACE_MS) {
+          return true;
+        }
+      }
+    } catch (_error) {
+      // Absent or invalid connect intent means no active VPN session.
+    }
+    return false;
   }
 
   private writeUiForegroundState(foreground: boolean): void {
@@ -161,13 +213,13 @@ export class ProcessMemoryRelief {
     if (this.source === 'vpn') {
       this.record('vpn_memory_level', 'memory', level);
     }
-    this.relieve('pressure', true);
+    this.relieve('pressure', true, true);
   }
 
-  private relieve(phase: string, evictFiles: boolean): void {
+  private relieve(phase: string, forceTrim: boolean, evictFiles: boolean): void {
     if (typeof nativeBridge?.backendTrimMemoryAsync === 'function') {
       try {
-        nativeBridge.backendTrimMemoryAsync().then((result: string): void => {
+        nativeBridge.backendTrimMemoryAsync(forceTrim).then((result: string): void => {
           this.record(`${this.source}_memory_trim`, phase, result.includes('trimmed') ? 1 : 0);
         }).catch((): void => {
           this.record(`${this.source}_memory_trim`, phase, -1);

@@ -467,6 +467,17 @@ export class VpnBackgroundTaskManager {
     const shouldRun: boolean = this.monitoring && this.inBackground && this.task !== undefined &&
       !this.suppressedUntilDisconnect && !this.suspendedTaskNeedsRefresh;
     if (shouldRun) {
+      if (this.nativeKeepaliveActive && typeof nativeBridge !== 'undefined' &&
+        typeof nativeBridge?.isLoopbackKeepaliveRunning === 'function' &&
+        !nativeBridge.isLoopbackKeepaliveRunning()) {
+        this.nativeKeepaliveActive = false;
+        this.record('background_keepalive_stopped', -1);
+        try {
+          nativeBridge.setLoopbackKeepalive(false);
+        } catch (_error) {
+          // Best-effort reap of exited native keepalive worker.
+        }
+      }
       if (this.nativeKeepaliveActive || this.keepaliveActive) {
         return;
       }

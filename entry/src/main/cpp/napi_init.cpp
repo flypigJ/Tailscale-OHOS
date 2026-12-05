@@ -59,12 +59,48 @@ public:
         return enabled ? Start() : Stop();
     }
 
+    bool IsRunning() const noexcept
+    {
+        return alive_.load();
+    }
+
 private:
     bool Start() noexcept
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (running_) {
-            return true;
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            if (running_ && alive_.load()) {
+                return true;
+            }
+            if (!worker_.joinable() && clientFd_ < 0 && serverFd_ < 0) {
+                break;
+            }
+            std::thread oldWorker = std::move(worker_);
+            const int oldClientFd = clientFd_;
+            const int oldServerFd = serverFd_;
+            clientFd_ = -1;
+            serverFd_ = -1;
+            running_ = false;
+            alive_.store(false);
+            stopRequested_.store(true);
+            lock.unlock();
+            cv_.notify_all();
+            if (oldClientFd >= 0) {
+                shutdown(oldClientFd, SHUT_RDWR);
+            }
+            if (oldServerFd >= 0) {
+                shutdown(oldServerFd, SHUT_RDWR);
+            }
+            if (oldWorker.joinable()) {
+                oldWorker.join();
+            }
+            if (oldClientFd >= 0) {
+                close(oldClientFd);
+            }
+            if (oldServerFd >= 0) {
+                close(oldServerFd);
+            }
+            lock.lock();
         }
         int listenFd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (listenFd < 0) {
@@ -110,12 +146,14 @@ private:
         (void)setsockopt(serverFd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
         stopRequested_.store(false);
+        alive_.store(true);
         clientFd_ = clientFd;
         serverFd_ = serverFd;
         running_ = true;
         try {
             worker_ = std::thread(&LoopbackKeepaliveController::RunLoop, this, clientFd, serverFd);
         } catch (...) {
+            alive_.store(false);
             running_ = false;
             clientFd_ = -1;
             serverFd_ = -1;
@@ -134,6 +172,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stopRequested_.store(true);
+            alive_.store(false);
             clientFd = clientFd_;
             serverFd = serverFd_;
             clientFd_ = -1;
@@ -165,6 +204,14 @@ private:
 
     void RunLoop(int clientFd, int serverFd) noexcept
     {
+        struct LoopExitGuard {
+            std::atomic<bool>& alive;
+            ~LoopExitGuard() noexcept
+            {
+                FlushCurrentThreadMallocCache();
+                alive.store(false);
+            }
+        } exitGuard{alive_};
         char tx[4096]{};
         char rx[4096]{};
         while (!stopRequested_.load()) {
@@ -175,7 +222,6 @@ private:
                     if (errno == EINTR) {
                         continue;
                     }
-                    FlushCurrentThreadMallocCache();
                     return;
                 }
                 totalSent += static_cast<size_t>(n);
@@ -187,7 +233,6 @@ private:
                     if (errno == EINTR) {
                         continue;
                     }
-                    FlushCurrentThreadMallocCache();
                     return;
                 }
                 totalRecv += static_cast<size_t>(n);
@@ -195,12 +240,12 @@ private:
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait_for(lock, std::chrono::milliseconds(1000), [this]() { return stopRequested_.load(); });
         }
-        FlushCurrentThreadMallocCache();
     }
 
     std::mutex mutex_;
     std::condition_variable cv_;
     std::atomic<bool> stopRequested_{false};
+    std::atomic<bool> alive_{false};
     bool running_{false};
     int clientFd_{-1};
     int serverFd_{-1};
@@ -1030,12 +1075,23 @@ napi_value BackendStopAsync(napi_env env, napi_callback_info info)
     return CreateAsyncStringPromise(env, TSBackendStop, "TailscaleBackendStop");
 }
 
+bool ReadOptionalBoolArg(napi_env env, napi_callback_info info) noexcept
+{
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    bool value = false;
+    if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) == napi_ok && argc >= 1) {
+        (void)napi_get_value_bool(env, arg, &value);
+    }
+    return value;
+}
+
 napi_value BackendTrimMemoryAsync(napi_env env, napi_callback_info info)
 {
-    (void)info;
+    const int force = ReadOptionalBoolArg(env, info) ? 1 : 0;
     FlushCurrentThreadMallocCache();
-    return CreateAsyncStringPromise(env, []() {
-        char* status = TSBackendTrimMemory();
+    return CreateAsyncStringPromise(env, [force]() {
+        char* status = TSBackendTrimMemory(force);
         FlushCurrentThreadMallocCache();
         return status;
     }, "TailscaleBackendTrimMemory");
@@ -1060,6 +1116,21 @@ napi_value SetLoopbackKeepalive(napi_env env, napi_callback_info info)
     napi_value result = nullptr;
     if (napi_get_boolean(env, active, &result) != napi_ok) {
         napi_throw_error(env, nullptr, "Failed to return loopback keepalive status");
+        return nullptr;
+    }
+    return result;
+}
+
+napi_value IsLoopbackKeepaliveRunning(napi_env env, napi_callback_info info)
+{
+    (void)info;
+    bool active = false;
+#if defined(__OHOS__) || defined(__linux__)
+    active = g_loopbackKeepalive.IsRunning();
+#endif
+    napi_value result = nullptr;
+    if (napi_get_boolean(env, active, &result) != napi_ok) {
+        napi_throw_error(env, nullptr, "Failed to read loopback keepalive status");
         return nullptr;
     }
     return result;
@@ -1485,6 +1556,8 @@ static napi_value Init(napi_env env, napi_value exports)
         {"backendTrimMemoryAsync", nullptr, GuardCallback<BackendTrimMemoryAsync>, nullptr, nullptr, nullptr,
             napi_default, nullptr},
         {"setLoopbackKeepalive", nullptr, GuardCallback<SetLoopbackKeepalive>, nullptr, nullptr, nullptr,
+            napi_default, nullptr},
+        {"isLoopbackKeepaliveRunning", nullptr, GuardCallback<IsLoopbackKeepaliveRunning>, nullptr, nullptr, nullptr,
             napi_default, nullptr},
         {"backendLogoutAsync", nullptr, GuardCallback<BackendLogoutAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendAuthURLAsync", nullptr, GuardCallback<BackendAuthURLAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},

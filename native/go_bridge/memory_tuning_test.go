@@ -125,14 +125,18 @@ func TestMemoryTrimmerThresholdCooldownAndForce(t *testing.T) {
 
 func TestMemoryTrimResultReportsHostTrimOutcome(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
+	reclaimable := uint64(0)
 	trimmer := newMemoryTrimmer(
 		func() time.Time { return now },
-		func() uint64 { return 0 },
+		func() uint64 { return reclaimable },
 		func() {},
 		15*time.Second,
 		1*time.Second,
 		idleTrimMinReclaimableBytes,
 	)
+	if got := memoryTrimResult(trimmer.trimNow(false)); got != "OK | skipped" {
+		t.Fatalf("non-forced trim below threshold = %q, want skipped", got)
+	}
 	if got := memoryTrimResult(trimmer.trimNow(true)); got != "OK | trimmed" {
 		t.Fatalf("first host trim = %q, want trimmed", got)
 	}

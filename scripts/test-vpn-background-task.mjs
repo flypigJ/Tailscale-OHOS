@@ -711,6 +711,100 @@ test('prefers zero-alloc native loopback keepalive over SimulatedDownload when n
   assert.deepEqual(nativeCalls, [true, false, true, false]);
 });
 
+test('reaps exited native loopback keepalive thread and restarts native keepalive on next tick', async () => {
+  const nativeCalls = [];
+  let nativeRunning = false;
+  const f = fixture();
+  const nativeSource = readFileSync(new URL('../entry/src/main/ets/services/VpnBackgroundTaskManager.ets', import.meta.url), 'utf8');
+  const nativeJs = stripTypeScriptTypes(nativeSource.replace(/^import .*;\r?$/gm, '')
+    .replace('export class VpnBackgroundTaskManager', 'class VpnBackgroundTaskManager'));
+  const box = {
+    nativeBridge: {
+      setLoopbackKeepalive: enabled => { nativeCalls.push(enabled); nativeRunning = enabled; return enabled ? true : false; },
+      isLoopbackKeepaliveRunning: () => nativeRunning
+    },
+    Date: { now: () => f.now }, setInterval: () => 1, clearInterval: () => {},
+    wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 }, getWantAgent: async () => ({}) },
+    backgroundTaskManager: {
+      ContinuousTaskCancelReason: { USER_CANCEL: 1, USER_CANCEL_REMOVE_NOTIFICATION: 3 },
+      on: (name, cb) => f.callbacks.set(name, cb), off: name => f.callbacks.delete(name),
+      startBackgroundRunning: async () => ({ notificationId: 42, continuousTaskId: 7 }),
+      getAllContinuousTasks: async () => [{ abilityName: 'EntryAbility', notificationId: 42, continuousTaskId: 7 }],
+      stopBackgroundRunning: async () => {},
+      requestSuspendDelay: () => ({ requestId: 500, actualDelayTime: 180000 }), cancelSuspendDelay: () => {}
+    },
+    SimulatedDownload: class {
+      async start(_p, _f, chunkBytes) { f.keepaliveStarts.push(chunkBytes); }
+      async stop() { f.keepaliveStops++; }
+    },
+    fileIo: { readTextSync: () => `OK | state=Running | tun=true | txBytes=1 | rxBytes=2 | heartbeatMs=${f.now}` },
+    StoragePaths: { vpnStatusPath: dir => dir + '/vpn-probe-status.txt' },
+    notificationManager: { SlotType: { LIVE_VIEW: 4 }, ContentType: { NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW: 5 }, publish: async () => {} },
+    hilog: { info: () => {}, error: () => {} }, DiagnosticEventStore: { recordDetailed: (...args) => f.events.push(args) }
+  };
+  vm.runInNewContext(nativeJs + '\nglobalThis.Manager = VpnBackgroundTaskManager;', box);
+  const manager = new box.Manager();
+  manager.register(f.context); await flush();
+  manager.onBackground(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true]);
+  nativeRunning = false;
+  f.now += 1000;
+  await manager.reconcile(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true, false, true]);
+  assert.equal(f.keepaliveStarts.length, 0);
+  assert.ok(eventNames(f).includes('background_keepalive_stopped'));
+});
+
+test('falls back to SimulatedDownload when exited native keepalive fails to restart', async () => {
+  const nativeCalls = [];
+  let nativeRunning = false;
+  let allowNativeStart = true;
+  const f = fixture();
+  const nativeSource = readFileSync(new URL('../entry/src/main/ets/services/VpnBackgroundTaskManager.ets', import.meta.url), 'utf8');
+  const nativeJs = stripTypeScriptTypes(nativeSource.replace(/^import .*;\r?$/gm, '')
+    .replace('export class VpnBackgroundTaskManager', 'class VpnBackgroundTaskManager'));
+  const box = {
+    nativeBridge: {
+      setLoopbackKeepalive: enabled => {
+        nativeCalls.push(enabled);
+        if (!enabled) { nativeRunning = false; return false; }
+        nativeRunning = allowNativeStart;
+        return allowNativeStart;
+      },
+      isLoopbackKeepaliveRunning: () => nativeRunning
+    },
+    Date: { now: () => f.now }, setInterval: () => 1, clearInterval: () => {},
+    wantAgent: { OperationType: { START_ABILITY: 1 }, WantAgentFlags: { UPDATE_PRESENT_FLAG: 1 }, getWantAgent: async () => ({}) },
+    backgroundTaskManager: {
+      ContinuousTaskCancelReason: { USER_CANCEL: 1, USER_CANCEL_REMOVE_NOTIFICATION: 3 },
+      on: (name, cb) => f.callbacks.set(name, cb), off: name => f.callbacks.delete(name),
+      startBackgroundRunning: async () => ({ notificationId: 42, continuousTaskId: 7 }),
+      getAllContinuousTasks: async () => [{ abilityName: 'EntryAbility', notificationId: 42, continuousTaskId: 7 }],
+      stopBackgroundRunning: async () => {},
+      requestSuspendDelay: () => ({ requestId: 500, actualDelayTime: 180000 }), cancelSuspendDelay: () => {}
+    },
+    SimulatedDownload: class {
+      async start(_p, _f, chunkBytes) { f.keepaliveStarts.push(chunkBytes); }
+      async stop() { f.keepaliveStops++; }
+    },
+    fileIo: { readTextSync: () => `OK | state=Running | tun=true | txBytes=1 | rxBytes=2 | heartbeatMs=${f.now}` },
+    StoragePaths: { vpnStatusPath: dir => dir + '/vpn-probe-status.txt' },
+    notificationManager: { SlotType: { LIVE_VIEW: 4 }, ContentType: { NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW: 5 }, publish: async () => {} },
+    hilog: { info: () => {}, error: () => {} }, DiagnosticEventStore: { recordDetailed: (...args) => f.events.push(args) }
+  };
+  vm.runInNewContext(nativeJs + '\nglobalThis.Manager = VpnBackgroundTaskManager;', box);
+  const manager = new box.Manager();
+  manager.register(f.context); await flush();
+  manager.onBackground(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true]);
+  allowNativeStart = false;
+  nativeRunning = false;
+  f.now += 1000;
+  await manager.reconcile(f.context); await flush();
+  assert.deepEqual(nativeCalls, [true, false, true]);
+  assert.deepEqual(f.keepaliveStarts, [4096]);
+});
+
 test('rebuilds suspended continuous task via transient delay bridge without unbinding the VPN extension', async () => {
   const f = fixture(); await f.start();
   f.binds[0].options.onConnect({}, {});
