@@ -214,9 +214,18 @@ for (const detail of ['null','42','[]','{broken']) test('bad detail '+detail+' n
 
 test('crash and freeze top-level numeric PID can be correlated without private process name',()=>{
  const f=fixture();f.service.start('/files','ui',f.launch);
- f.watchers[0].onReceive('OS',[{appEventInfos:[{domain:'OS',name:'APP_FREEZE',params:{time:99000,pid:4321,process_name:'PRIVATE'}}]}]);
- assert.ok(f.rows('ui').some(x=>x.event==='system_exit_pid'&&x.code===4321));
- assert.doesNotMatch(JSON.stringify(f.rows('ui')),/PRIVATE/);
+ f.watchers[0].onReceive('OS',[{appEventInfos:[
+  {domain:'OS',name:'APP_FREEZE',params:{time:99000,pid:4321,reason:'AppFreeze',process_name:'PRIVATE'}},
+  {domain:'OS',name:'APP_CRASH',params:{time:99100,pid:4322,reason:'JsError',process_name:'PRIVATE'}},
+  {domain:'OS',name:'APP_KILLED',params:{time:99200,pid:4323,reason:'LowMemoryKill',process_name:'PRIVATE'}}
+ ]}]);
+ const rows=f.rows('ui');
+ assert.ok(rows.some(x=>x.event==='system_exit_pid'&&x.code===4321));
+ assert.ok(rows.some(x=>x.event==='system_reason_AppFreeze'));
+ assert.ok(rows.some(x=>x.event==='system_reason_JsError'));
+ assert.ok(rows.some(x=>x.event==='kill_reason_LowMemoryKill'));
+ assert.ok(!rows.some(x=>x.event==='kill_reason_AppFreeze'||x.event==='kill_reason_JsError'));
+ assert.doesNotMatch(JSON.stringify(rows),/PRIVATE/);
 });
 
 test('resident samples include battery SOC, process RSS/Swap, native heap, and oom_score_adj when available', () => {

@@ -299,8 +299,9 @@ export class RuntimeDiagnosticService {
               this.mark('system_' + event.name);
               this.mark('system_event_time_ms', typeof timestamp === 'number' ? timestamp : -1);
               const reason: Object = event.params['reason'];
-              this.mark('kill_reason_' + (typeof reason === 'string' && KILL_REASONS.includes(reason) ?
-                reason : 'unknown'));
+              const safeReason: string = typeof reason === 'string' && KILL_REASONS.includes(reason) ?
+                reason : 'unknown';
+              this.mark((event.name === hiAppEvent.event.APP_KILLED ? 'kill_reason_' : 'system_reason_') + safeReason);
               const foreground: Object = event.params['foreground'];
               this.mark('system_event_foreground', typeof foreground === 'boolean' ? (foreground ? 1 : 0) : -1);
               this.captureExitDetails(event);
