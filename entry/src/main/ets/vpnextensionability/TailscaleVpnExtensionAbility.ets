@@ -113,6 +113,9 @@ const VPN_CONNECT_CONFIG_TTL_MS: number = 15000;
 const VPN_BACKEND_STATUS_POLL_INTERVAL_MS: number = 100;
 const VPN_BACKEND_STATUS_MAX_ATTEMPTS: number = 180;
 const VPN_DNS_PLAN_RETRY_DELAY_MS: number = 30000;
+// The Go bridge gives one LocalAPI status query 2 s. A single miss is a stall, not a stopped tunnel.
+const VPN_BACKEND_QUERY_FAILURE_GRACE_MS: number = 30000;
+const VPN_BACKEND_QUERY_FAILURE_PREFIX: string = 'FAILED | backend status';
 const FILE_WATCH_CLOSE_WRITE: number = 0x8;
 
 interface PeerSnapshotSignaturePayload {
@@ -1607,8 +1610,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
             return;
           }
           const snapshot: BackendHealthSnapshot = JSON.parse(snapshotText) as BackendHealthSnapshot;
-          this.backendSnapshotMs = Date.now();
-          this.writeStatus(snapshot.status);
+          this.publishBackendSnapshotStatus(snapshot.status);
           const runtimeState: number = DiagnosticPrivacy.runtimeStateCode(snapshot.status);
           if (runtimeState !== this.lastBackendRuntimeState) {
             this.lastBackendRuntimeState = runtimeState;
@@ -2814,6 +2816,31 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private backendSnapshotMs: number = 0;
+  private backendQueryFailureSinceMs: number = 0;
+
+  // The UI, the background-task keeper and RPC callers all treat a published FAILED status as a dead
+  // tunnel. A failed periodic query does not mean the tunnel stopped, so keep publishing the last good
+  // status until the failure has persisted.
+  private publishBackendSnapshotStatus(status: string): void {
+    if (!status.startsWith(VPN_BACKEND_QUERY_FAILURE_PREFIX)) {
+      this.backendQueryFailureSinceMs = 0;
+      this.backendSnapshotMs = Date.now();
+      this.writeStatus(status);
+      return;
+    }
+    const nowMs: number = Date.now();
+    if (this.backendQueryFailureSinceMs <= 0 || nowMs < this.backendQueryFailureSinceMs) {
+      this.backendQueryFailureSinceMs = nowMs;
+      this.recordDiagnosticEvent('vpn_backend_query_failure_held', 'status');
+    }
+    const tunnelRunning: boolean = this.currentVisibleStatus.includes('state=Running') &&
+      this.currentVisibleStatus.includes('tun=true');
+    if (tunnelRunning && nowMs - this.backendQueryFailureSinceMs < VPN_BACKEND_QUERY_FAILURE_GRACE_MS) {
+      return;
+    }
+    this.backendSnapshotMs = nowMs;
+    this.writeStatus(status);
+  }
 
   private writeStatus(status: string): void {
     const maskRebuild: boolean = this.dnsInternalRebuild &&
