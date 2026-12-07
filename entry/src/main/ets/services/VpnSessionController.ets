@@ -1255,7 +1255,8 @@ export class VpnSessionController {
         this.vpnCommandStateMachine.isActive(this.vpnAutoRecoveryCommandId) &&
         Date.now() - this.vpnAutoRecoveryStartedAtMs > 90000) {
         this.vpnCommandStateMachine.timeout(this.vpnAutoRecoveryCommandId);
-        this.cancelVpnAutoRecovery();
+        // A stuck start ends this attempt only; the intent stays for the next backoff attempt.
+        this.vpnAutoRecoveryCommandId = 0;
         this.setConnectInProgress(false);
         this.clearConnectionCompletionTimer();
         this.host.recordDiagnosticEvent('vpn_auto_reconnect_timeout', 'recovery');

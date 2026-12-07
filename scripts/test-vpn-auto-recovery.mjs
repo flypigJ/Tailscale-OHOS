@@ -333,14 +333,14 @@ test('an existing or unknown VPN resets the continuous absence window', () => {
   assert.equal(f.policy.takeAttempt(hb, true, hb + 44999), false);
   assert.equal(f.policy.takeAttempt(hb, true, hb + 45000), true);
 });
-test('five attempts honor 15/30/60/120/300-second waits and then stop', () => {
+test('attempts honor 15/30/60/120/300-second waits and then keep retrying every 300 seconds', () => {
   const f = fixture(); f.arm(); const hb = f.now;
   f.now += 15000; assert.equal(f.policy.takeAttempt(hb, true, f.now), false);
-  for (const delay of [15000, 30000, 60000, 120000, 300000]) {
+  for (const delay of [15000, 30000, 60000, 120000, 300000, 300000, 300000]) {
     assert.equal(f.policy.takeAttempt(hb, true, f.now + delay - 1), false, 'must wait ' + delay);
     f.now += delay; assert.equal(f.policy.takeAttempt(hb, true, f.now), true);
   }
-  assert.equal(f.policy.takeAttempt(hb, true, f.now + 900000), false);
+  assert.equal(f.policy.wanted(), true, 'a long outage never drops the user intent');
 });
 test('a single recovered heartbeat does not reset budget; thirty stable seconds do', () => {
   const f = fixture(); f.arm(); const hb = f.now;
@@ -727,13 +727,16 @@ test('a completed transient start failure remains eligible through a backoff lon
   assert.equal(f.timeouts ?? 0, 0, 'finished command is not an outstanding authorization/start');
   assert.equal(f.policy.wanted(), true);
 });
-test('the start watchdog cancels a genuinely still-active automatic start after ninety seconds', async () => {
+test('the start watchdog times out a still-active automatic start but keeps the intent for the next attempt', async () => {
   const f = controllerFixture(); f.arm(); f.activeCommand = 1;
   f.c.vpnAutoRecoveryCommandId = 1; f.c.vpnAutoRecoveryStartedAtMs = f.now;
   f.c.backendStatus = 'Running';
   f.c.vpnCommandStateMachine.timeout = id => { assert.equal(id, 1); f.activeCommand = 0; f.timeouts = (f.timeouts ?? 0) + 1; };
   f.now += 90001; f.c.scheduleHealthPoll(1); await f.advance(1000);
-  assert.equal(f.timeouts, 1); assert.equal(f.policy.wanted(), false);
+  assert.equal(f.timeouts, 1); assert.equal(f.policy.wanted(), true);
+  assert.equal(f.state.connectInProgress, false);
+  const restored = new f.Policy(); restored.restore('/files');
+  assert.equal(restored.armed(), true, 'the persisted intent survives the watchdog');
 });
 
 test('page teardown keeps the persisted connect intent while the VPN keeps running', async () => {

@@ -91,7 +91,8 @@ export class VpnAutoRecovery {
       return false;
     }
     if (this.missingSinceMs === 0) this.missingSinceMs = now;
-    if (now - this.missingSinceMs < 15000 || now < this.nextAttemptMs || this.attempts >= 5) return false;
+    // Back off to a five-minute cadence but never give up while the user still wants the VPN.
+    if (now - this.missingSinceMs < 15000 || now < this.nextAttemptMs) return false;
     const delays: number[] = [15000, 30000, 60000, 120000, 300000];
     this.attempts++;
     this.nextAttemptMs = now + delays[Math.min(this.attempts, delays.length - 1)];
