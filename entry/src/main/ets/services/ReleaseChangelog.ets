@@ -20,6 +20,22 @@ export interface ReleaseChangelogDefinition {
 
 export const RELEASE_CHANGELOG_ENTRIES: ReleaseChangelogDefinition[] = [
   {
+    versionName: '2.2.0',
+    versionCode: 200000020,
+    releaseDateZh: '2026年12月7日',
+    releaseDateEn: 'December 7, 2026',
+    changesZh: [
+      '新增端口转发功能，支持 TCP/UDP 直连转发与 SSH 隧道转发',
+      '优化后台连接稳定性，修复偶发状态查询超时导致的误断连问题',
+      '优化自动重连逻辑，支持更持久的退避重连，并在系统设置手动关闭 VPN 后不再误触发自动重连'
+    ],
+    changesEn: [
+      'Added port forwarding with TCP/UDP direct and SSH tunnel support',
+      'Improved background connection stability and fixed unexpected disconnects caused by transient status-query timeouts',
+      'Improved auto-reconnection with persistent backoff retries while respecting manual VPN disconnects from system settings'
+    ]
+  },
+  {
     versionName: '2.1.0',
     versionCode: 200000010,
     releaseDateZh: '2026年12月5日',
