@@ -355,7 +355,14 @@ export class VpnSessionController {
   }
 
   teardownOnDisappear(): void {
-    this.cancelVpnAutoRecovery();
+    // Leaving the page is not a disconnect: the VPN extension keeps running. Release this
+    // controller's in-memory work but keep the persisted intent, so the running extension keeps
+    // its start permission and a reopened app can still auto-reconnect.
+    this.vpnCommandStateMachine.complete(this.connectCommandId, VpnCommandState.STOPPED);
+    this.vpnAutoRecovery.stopObservingAuthorization();
+    this.vpnAutoRecoveryCommandId = 0;
+    this.cachedVpnConnectConfig = '';
+    this.cachedVpnConnectConfigAtMs = 0;
     this.homeReadOnlyRequestGuard.invalidate();
     this.vpnCommandStateMachine.invalidateLifecycle();
     this.stopConnectionPolling();

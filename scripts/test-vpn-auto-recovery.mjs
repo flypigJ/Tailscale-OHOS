@@ -736,6 +736,16 @@ test('the start watchdog cancels a genuinely still-active automatic start after 
   assert.equal(f.timeouts, 1); assert.equal(f.policy.wanted(), false);
 });
 
+test('page teardown keeps the persisted connect intent while the VPN keeps running', async () => {
+  const f = controllerFixture(); f.arm(); const token = f.policy.token();
+  f.c.vpnCommandStateMachine.invalidateLifecycle = () => {};
+  f.c.teardownOnDisappear();
+  assert.equal(f.Policy.permitsStart('/files', token), true, 'the running extension keeps its start permission');
+  const restored = new f.Policy(); restored.restore('/files');
+  assert.equal(restored.armed(), true, 'reopening the app can auto-reconnect');
+  assert.equal(restored.token(), token);
+});
+
 
 test('an initial connection that never armed does not block normal UI backend recovery', async () => {
   const f = controllerFixture(); f.policy.request(f.now); f.policy.save('/files');
