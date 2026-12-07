@@ -30,10 +30,17 @@ interface PersistedPortForwardRulesRecord {
 
 export class PortForwardService {
   private static lastRequestId: number = 0;
+  private static rpcQueue: Promise<void> = Promise.resolve();
 
   private static nextRequestId(): number {
     PortForwardService.lastRequestId = Math.max(Date.now(), PortForwardService.lastRequestId + 1);
     return PortForwardService.lastRequestId;
+  }
+
+  private static enqueueRpc<T>(task: () => Promise<T>): Promise<T> {
+    const run: Promise<T> = PortForwardService.rpcQueue.then(task, task);
+    PortForwardService.rpcQueue = run.then((): void => {}, (): void => {});
+    return run;
   }
 
   static rulesFilePath(filesDir: string): string {
@@ -172,50 +179,54 @@ export class PortForwardService {
     if (filesDir.trim().length === 0) {
       return emptyPortForwardSnapshot();
     }
-    const requestId: number = PortForwardService.nextRequestId();
-    const payload: PortForwardRpcRequest = {
-      requestId: requestId,
-      operation: 'sync',
-      rules: normalizePortForwardRules(rules as Object[])
-    };
-    const rpcResult: VpnRpcResult = await VpnExtensionRpcChannel.request({
-      filesDir: filesDir,
-      requestFile: PORT_FORWARD_REQUEST_FILE_NAME,
-      responseFile: PORT_FORWARD_RESPONSE_FILE_NAME,
-      requestId: requestId,
-      requestJson: JSON.stringify(payload),
-      timeoutMs: PORT_FORWARD_RPC_TIMEOUT_MS,
-      pollIntervalMs: PORT_FORWARD_RPC_POLL_MS,
-      useMonotonicClock: true
+    return PortForwardService.enqueueRpc(async (): Promise<PortForwardSnapshot> => {
+      const requestId: number = PortForwardService.nextRequestId();
+      const payload: PortForwardRpcRequest = {
+        requestId: requestId,
+        operation: 'sync',
+        rules: normalizePortForwardRules(rules as Object[])
+      };
+      const rpcResult: VpnRpcResult = await VpnExtensionRpcChannel.request({
+        filesDir: filesDir,
+        requestFile: PORT_FORWARD_REQUEST_FILE_NAME,
+        responseFile: PORT_FORWARD_RESPONSE_FILE_NAME,
+        requestId: requestId,
+        requestJson: JSON.stringify(payload),
+        timeoutMs: PORT_FORWARD_RPC_TIMEOUT_MS,
+        pollIntervalMs: PORT_FORWARD_RPC_POLL_MS,
+        useMonotonicClock: true
+      });
+      if (rpcResult.status !== 'ok') {
+        return emptyPortForwardSnapshot();
+      }
+      return parsePortForwardSnapshot(rpcResult.result);
     });
-    if (rpcResult.status !== 'ok') {
-      return emptyPortForwardSnapshot();
-    }
-    return parsePortForwardSnapshot(rpcResult.result);
   }
 
   static async queryStatus(filesDir: string): Promise<PortForwardSnapshot> {
     if (filesDir.trim().length === 0) {
       return emptyPortForwardSnapshot();
     }
-    const requestId: number = PortForwardService.nextRequestId();
-    const payload: PortForwardRpcRequest = {
-      requestId: requestId,
-      operation: 'status'
-    };
-    const rpcResult: VpnRpcResult = await VpnExtensionRpcChannel.request({
-      filesDir: filesDir,
-      requestFile: PORT_FORWARD_REQUEST_FILE_NAME,
-      responseFile: PORT_FORWARD_RESPONSE_FILE_NAME,
-      requestId: requestId,
-      requestJson: JSON.stringify(payload),
-      timeoutMs: PORT_FORWARD_RPC_TIMEOUT_MS,
-      pollIntervalMs: PORT_FORWARD_RPC_POLL_MS,
-      useMonotonicClock: true
+    return PortForwardService.enqueueRpc(async (): Promise<PortForwardSnapshot> => {
+      const requestId: number = PortForwardService.nextRequestId();
+      const payload: PortForwardRpcRequest = {
+        requestId: requestId,
+        operation: 'status'
+      };
+      const rpcResult: VpnRpcResult = await VpnExtensionRpcChannel.request({
+        filesDir: filesDir,
+        requestFile: PORT_FORWARD_REQUEST_FILE_NAME,
+        responseFile: PORT_FORWARD_RESPONSE_FILE_NAME,
+        requestId: requestId,
+        requestJson: JSON.stringify(payload),
+        timeoutMs: PORT_FORWARD_RPC_TIMEOUT_MS,
+        pollIntervalMs: PORT_FORWARD_RPC_POLL_MS,
+        useMonotonicClock: true
+      });
+      if (rpcResult.status !== 'ok') {
+        return PortForwardService.readCachedStatus(filesDir);
+      }
+      return parsePortForwardSnapshot(rpcResult.result);
     });
-    if (rpcResult.status !== 'ok') {
-      return PortForwardService.readCachedStatus(filesDir);
-    }
-    return parsePortForwardSnapshot(rpcResult.result);
   }
 }

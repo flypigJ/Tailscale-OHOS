@@ -612,7 +612,8 @@ struct AsyncInputWork {
 
     ~AsyncInputWork() noexcept
     {
-        if (operation == AsyncInputOperation::LoginWithAuthKey) {
+        if (operation == AsyncInputOperation::LoginWithAuthKey ||
+            operation == AsyncInputOperation::PortForward) {
             mesharc::ScrubString(input);
         }
     }
@@ -768,7 +769,8 @@ napi_value CreateAsyncInputPromise(
     napi_value promise = nullptr;
     napi_deferred deferred = nullptr;
     if (napi_create_promise(env, &deferred, &promise) != napi_ok) {
-        if (operation == AsyncInputOperation::LoginWithAuthKey) {
+        if (operation == AsyncInputOperation::LoginWithAuthKey ||
+            operation == AsyncInputOperation::PortForward) {
             mesharc::ScrubString(input);
         }
         napi_throw_error(env, nullptr, "Failed to create native backend update promise");
@@ -905,8 +907,9 @@ napi_value BackendPortForwardAsync(napi_env env, napi_callback_info info)
         return nullptr;
     }
     std::string input;
-    if (!ReadBoundedUtf8Arg(env, args[0], kMaxJsonRequestBytes, true, input,
-            "Invalid port forward request", "Failed to read port forward request")) {
+    ScopedStringScrub scrubLocal(input);
+    if (!ReadBoundedUtf8Arg(env, args[0], kMaxJsonRequestBytes, false, input,
+            "Invalid port forward request", "Failed to read port forward request", true)) {
         return nullptr;
     }
     return CreateAsyncInputPromise(

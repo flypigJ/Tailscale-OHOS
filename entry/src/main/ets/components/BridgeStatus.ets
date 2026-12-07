@@ -422,6 +422,8 @@ export struct BridgeStatus {
   @State settingsDetailActive: boolean = false;
   @State activeSettingsDetailPage: string = '';
   @State portForwardEnabledCount: number = 0;
+  @State portForwardTotalCount: number = 0;
+  @State portForwardDialogVisible: boolean = false;
   @State hoveredSettingsRowId: string = '';
   @State hoveredLocalDevice: boolean = false;
   @State hoveredTransferKey: string = '';
@@ -1099,7 +1101,9 @@ export struct BridgeStatus {
     this.loadNavigationPreferences(context);
     this.loadAnimationPreferences(context);
     this.loadFileTransferPreference(context);
-    this.portForwardEnabledCount = PortForwardService.loadRules(context.filesDir)
+    const initialPortForwardRules: PortForwardRule[] = PortForwardService.loadRules(context.filesDir);
+    this.portForwardTotalCount = initialPortForwardRules.length;
+    this.portForwardEnabledCount = initialPortForwardRules
       .filter((rule: PortForwardRule) => rule.enabled).length;
     this.refreshCacheSize();
     this.resetDiagnosticsMode();
@@ -1522,7 +1526,8 @@ export struct BridgeStatus {
     const inLockedFolderView: boolean = this.folderLockEnabled &&
       this.activeNavigationId === 'files' &&
       (this.isPathInsideLockedFolders(currentFilesPath, effectiveLockedPaths) || protectedSheet);
-    return this.appLockEnabled || inLockedFolderView || this.appLockRequired || this.authKeyLoginVisible;
+    return this.appLockEnabled || inLockedFolderView || this.appLockRequired || this.authKeyLoginVisible ||
+      Boolean(this.portForwardDialogVisible);
   }
 
   private syncWindowPrivacyMode(): void {
@@ -10592,7 +10597,7 @@ export struct BridgeStatus {
   }
 
   private portForwardSummaryLabel(): ResourceStr {
-    return this.portForwardEnabledCount > 0 ?
+    return this.portForwardTotalCount > 0 ?
       $r('app.string.port_forward_summary_count', this.portForwardEnabledCount) :
       $r('app.string.port_forward_summary_none');
   }
@@ -10607,10 +10612,19 @@ export struct BridgeStatus {
       canvasBackground: this.settingsDetailCanvasBackground(),
       groupBackground: this.groupBackground(),
       vpnConnected: this.isConnected(),
+      pageActive: this.activeNavigationId === 'settings' && this.activeSettingsDetailPage === 'port-forwarding',
+      appLockRequired: this.appLockRequired,
       peers: this.peers,
       onCopyAddress: (address: string) => this.copyDeviceValue(address, $r('app.string.port_forward_address_copied')),
-      onRuleCountChanged: (enabledCount: number) => {
+      onRuleCountChanged: (enabledCount: number, totalCount: number) => {
         this.portForwardEnabledCount = enabledCount;
+        this.portForwardTotalCount = totalCount;
+      },
+      onDialogVisibilityChanged: (visible: boolean) => {
+        if (this.portForwardDialogVisible !== visible) {
+          this.portForwardDialogVisible = visible;
+          this.syncWindowPrivacyMode();
+        }
       }
     })
   }

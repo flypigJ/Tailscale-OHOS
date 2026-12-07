@@ -3334,28 +3334,29 @@ func (b *backendController) portForwardCommand(raw string) string {
 		return marshalPortForwardSnapshot(mgr.stopAll())
 	case "status":
 		b.mu.Lock()
-		server := b.server
+		server, generation := b.server, b.generation
 		b.mu.Unlock()
 		if server == nil {
-			snapshot := mgr.stopAll()
-			snapshot.State = "stopped"
-			return marshalPortForwardSnapshot(snapshot)
+			return marshalPortForwardSnapshot(mgr.statusOrStopIfAtMost(generation))
 		}
 		return marshalPortForwardSnapshot(mgr.status())
 	case "sync":
 		b.mu.Lock()
 		server, generation, stateDir := b.server, b.generation, b.stateDir
 		b.mu.Unlock()
-		if stateDir != "" {
-			mgr.setHostKeyFile(filepath.Join(stateDir, portForwardHostKeyFileName))
-		}
 		if server == nil {
-			snapshot := mgr.sync(cmd.Rules, nil)
-			snapshot.State = "stopped"
-			snapshot.ErrorMessage = "backend_not_running"
+			snapshot := mgr.syncGenerationWithHostKeys(cmd.Rules, nil, generation, "")
+			if snapshot.ErrorMessage == "" {
+				snapshot.State = "stopped"
+				snapshot.ErrorMessage = "backend_not_running"
+			}
 			return marshalPortForwardSnapshot(snapshot)
 		}
-		return marshalPortForwardSnapshot(mgr.syncGeneration(cmd.Rules, server.Dial, generation))
+		hostKeyPath := ""
+		if stateDir != "" {
+			hostKeyPath = filepath.Join(stateDir, portForwardHostKeyFileName)
+		}
+		return marshalPortForwardSnapshot(mgr.syncGenerationWithHostKeys(cmd.Rules, server.Dial, generation, hostKeyPath))
 	default:
 		return marshalPortForwardSnapshot(portForwardSnapshot{
 			SchemaVersion: portForwardSchemaVersion,

@@ -129,6 +129,11 @@ const VPN_BACKEND_QUERY_FAILURE_GRACE_MS: number = 30000;
 const VPN_BACKEND_QUERY_FAILURE_PREFIX: string = 'FAILED | backend status';
 const FILE_WATCH_CLOSE_WRITE: number = 0x8;
 
+interface NativePortForwardCommand {
+  operation: 'sync' | 'status' | 'stop_all';
+  rules?: PortForwardRuntimeRule[];
+}
+
 interface PeerSnapshotSignaturePayload {
   peers: PeerSummary[];
   meshArcReceiver: MeshArcReceiverStatus;
@@ -952,7 +957,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       !this.peerConnectivityInFlight && !this.sunshineProbeInFlight && !this.mediaServiceProbeInFlight &&
       !this.localSendRefreshInFlight && !this.taildropSendInFlight && !this.taildropCancelInFlight &&
       !this.taildropReceiveInFlight && !this.taildriveQueryInFlight && !this.taildriveTransferInFlight &&
-      !this.taildriveManualTransferInFlight && !this.taildriveControlInFlight && !this.dnsDiagnosticInFlight;
+      !this.taildriveManualTransferInFlight && !this.taildriveControlInFlight && !this.dnsDiagnosticInFlight &&
+      !this.portForwardInFlight;
   }
 
   private async rebuildDnsVpn(plan: DnsSystemPlan | undefined, recoveryKey: string = ''): Promise<void> {
@@ -2179,7 +2185,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private async syncRulesToNative(rules: PortForwardRule[]): Promise<string> {
     const runtimeRules: PortForwardRuntimeRule[] =
       await PortForwardCredentialVault.hydrateRulesForRuntime(this.context.filesDir, rules);
-    const commandJson: string = JSON.stringify({ operation: 'sync', rules: runtimeRules });
+    const nativeCommand: NativePortForwardCommand = { operation: 'sync', rules: runtimeRules };
+    const commandJson: string = JSON.stringify(nativeCommand);
     this.scrubRuntimeRules(runtimeRules);
     return await nativeBridge.backendPortForwardAsync(commandJson);
   }
@@ -2224,7 +2231,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private processPortForwardRequest(): void {
-    if (this.portForwardInFlight || typeof nativeBridge.backendPortForwardAsync !== 'function') {
+    if (this.destroying || this.backendStopInFlight || this.explicitStopRequested ||
+      this.portForwardInFlight || typeof nativeBridge.backendPortForwardAsync !== 'function') {
       return;
     }
     const rpcServer: VpnExtensionRpcServer = this.ensureRpcServer();
@@ -2251,7 +2259,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
           normalizePortForwardRules(request.rules as Object[]) : [];
         commandPromise = this.syncRulesToNative(cleanRules);
       } else {
-        commandPromise = nativeBridge.backendPortForwardAsync(JSON.stringify({ operation: request.operation }));
+        const nativeCommand: NativePortForwardCommand = { operation: request.operation };
+        commandPromise = nativeBridge.backendPortForwardAsync(JSON.stringify(nativeCommand));
       }
       commandPromise
         .then((result: string) => {

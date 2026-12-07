@@ -884,3 +884,124 @@ test('PortForwardCredentialVault reports failed writes and keeps concurrent upda
   await vault.saveSecret('/files', 'e', { password: 'pe' });
   assert.deepEqual([...vault.listSavedRuleIds('/files')].sort(), ['b', 'c', 'e'], 'a failed write does not block later saves');
 });
+
+test('PortForwardService serializes concurrent single-slot RPC requests without clobbering', async () => {
+  const mem = createMemoryFileIo();
+  let clockMs = 10_000;
+  const seenRequests = [];
+  const sandbox = {
+    Date: { now: () => clockMs },
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => clockMs },
+    fileIo: mem.fileIo,
+    setTimeout: (cb, ms) => {
+      clockMs += ms;
+      const rawReq = mem.files.get('/files/port-forward-request.json');
+      if (rawReq && rawReq.trim().length > 0) {
+        const parsed = JSON.parse(rawReq);
+        if (!seenRequests.some(item => item.requestId === parsed.requestId)) {
+          seenRequests.push(parsed);
+          sandbox.AtomicFileStore.writeAtomic('/files/port-forward-response.json', JSON.stringify({
+            requestId: parsed.requestId,
+            result: JSON.stringify({
+              schemaVersion: 1,
+              state: 'running',
+              rules: [{
+                id: parsed.operation,
+                protocol: 'tcp',
+                bindAddr: '127.0.0.1',
+                localPort: 8080,
+                targetHost: '100.64.0.2',
+                targetPort: 80,
+                state: 'listening',
+                activeConnections: 0,
+                txBytes: 0,
+                rxBytes: 0
+              }]
+            })
+          }), { owner: 'test', fsync: false });
+        }
+      }
+      queueMicrotask(cb);
+      return 1;
+    },
+    clearTimeout() {}
+  };
+  loadEtsModules(['@tailscale/common', 'services/AtomicFileStore', 'services/VpnExtensionRpcChannel',
+    'services/PortForwardCredentialVault', 'services/PortForwardService'], Object.assign(sandbox, createNodeHuksMocks()));
+
+  const [syncSnap, statusSnap] = await Promise.all([
+    sandbox.PortForwardService.syncToExtension('/files', []),
+    sandbox.PortForwardService.queryStatus('/files')
+  ]);
+  assert.equal(seenRequests.length, 2, 'both RPC requests run sequentially without clobbering');
+  assert.equal(syncSnap.rules[0]?.id, 'sync');
+  assert.equal(statusSnap.rules[0]?.id, 'status');
+});
+
+test('PortForwardSettings toggleRule rejects enabling a conflicting port, and passphrase-only edits update saved SSH key', async () => {
+  const mem = createMemoryFileIo();
+  const huksMocks = createNodeHuksMocks();
+  const settingsSource = readEtsSource('components/PortForwardSettings');
+  const vpnSource = readEtsSource('vpnextensionability/TailscaleVpnExtensionAbility');
+  const ctrlSource = readEtsSource('services/VpnSessionController');
+  const sandbox = {
+    Date: { now: () => 1_796_600_000_000 },
+    fileIo: mem.fileIo,
+    ...huksMocks
+  };
+  loadEtsModules(['@tailscale/common', 'services/AtomicFileStore', 'services/VpnExtensionRpcChannel',
+    'services/PortForwardCredentialVault', 'services/PortForwardService'], sandbox);
+
+  // 1. dnsRequestsDrained waits for portForwardInFlight, and clearControlServerIpcFiles clears port-forward IPC files.
+  assert.match(extractClassMethod(vpnSource, 'dnsRequestsDrained'), /!this\.portForwardInFlight/);
+  assert.match(extractClassMethod(ctrlSource, 'clearControlServerIpcFiles'), /PORT_FORWARD_STATUS_FILE_NAME/);
+
+  // 2. Enabling a disabled rule whose (protocol, localPort) conflicts with an active rule is rejected.
+  const ruleA = { id: 'a', name: 'A', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 8080,
+    targetHost: '100.64.0.2', targetPort: 80, enabled: false };
+  const ruleB = { id: 'b', name: 'B', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 8080,
+    targetHost: '100.64.0.3', targetPort: 80, enabled: true };
+  sandbox.PortForwardService.saveRules('/files', [ruleA, ruleB]);
+
+  const toggleSnippet = [
+    'class SettingsHarness {',
+    '  rules = [];',
+    '  busy = false;',
+    '  vpnConnected = false;',
+    '  saveErrorVisible = false;',
+    '  toggleConflictVisible = false;',
+    '  savedSecretIds = [];',
+    '  activeComponent = true;',
+    '  statusSnapshot = emptyPortForwardSnapshot();',
+    '  filesDir() { return "/files"; }',
+    '  notifyEnabledCount() {}',
+    '  syncCurrentRules() { return Promise.resolve(); }',
+    extractClassMethod(settingsSource, 'commitRules'),
+    extractClassMethod(settingsSource, 'toggleRule'),
+    extractClassMethod(settingsSource, 'saveRuleAndSecret'),
+    '}',
+    'globalThis.SettingsHarness = SettingsHarness;'
+  ].join('\n');
+  vm.runInContext(stripEtsModuleSyntax(toggleSnippet), sandbox);
+
+  const harness = new sandbox.SettingsHarness();
+  harness.rules = sandbox.PortForwardService.loadRules('/files');
+  harness.toggleRule('a', true);
+  assert.equal(harness.rules.find(r => r.id === 'a').enabled, false, 'conflicting rule stays disabled');
+  assert.equal(harness.toggleConflictVisible, true, 'conflict warning becomes visible');
+
+  // 3. Updating only the passphrase of an existing saved SSH key rule preserves the key and updates the passphrase.
+  const sshRule = {
+    id: 'ssh-1', name: 'SSH', mode: 'ssh', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 9022,
+    targetHost: '127.0.0.1', targetPort: 80, enabled: true,
+    sshHost: '100.64.0.9', sshPort: 22, sshUser: 'ops', sshAuthType: 'key'
+  };
+  await sandbox.PortForwardCredentialVault.saveSecret('/files', 'ssh-1', {
+    privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nKEYDATA\n-----END OPENSSH PRIVATE KEY-----',
+    passphrase: 'old-passphrase'
+  });
+  await harness.saveRuleAndSecret(sshRule, { passphrase: 'new-passphrase' }, true);
+  const updatedSecret = await sandbox.PortForwardCredentialVault.loadSecret('/files', 'ssh-1');
+  assert.equal(updatedSecret.privateKey, '-----BEGIN OPENSSH PRIVATE KEY-----\nKEYDATA\n-----END OPENSSH PRIVATE KEY-----');
+  assert.equal(updatedSecret.passphrase, 'new-passphrase');
+});

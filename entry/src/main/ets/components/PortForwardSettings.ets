@@ -17,6 +17,7 @@ import {
   stripPortForwardRuntimeSecrets,
   validatePortForwardRule
 } from '@tailscale/common';
+import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from '../services/AppLifecycleEvents';
 import { formatPeerDisplayName, selectPrimaryTailscaleAddress } from '../services/PeerIntegrationController';
 import { PortForwardCredentialVault } from '../services/PortForwardCredentialVault';
 import { PortForwardService } from '../services/PortForwardService';
@@ -83,6 +84,12 @@ struct PortForwardRuleDialog {
     this.sshPassphraseInput = '';
     this.validationError = '';
     this.secretError = '';
+  }
+
+  aboutToDisappear(): void {
+    this.sshPasswordInput = '';
+    this.sshPrivateKeyInput = '';
+    this.sshPassphraseInput = '';
   }
 
   private peerChoices(): PeerSummary[] {
@@ -184,6 +191,9 @@ struct PortForwardRuleDialog {
           };
         } else if (this.canPreserveStoredSecret()) {
           preserveExistingSecret = true;
+          if (this.sshPassphraseInput.length > 0) {
+            secretToSave = { passphrase: this.sshPassphraseInput };
+          }
         } else {
           this.secretError = 'key_required';
           return;
@@ -352,6 +362,7 @@ struct PortForwardRuleDialog {
               placeholder: $r('app.string.port_forward_field_local_port_placeholder')
             })
               .id('port-forward-input-local-port')
+              .type(InputType.Number)
               .height(42)
               .padding({ left: 12, right: 12 })
               .fontSize(15)
@@ -448,6 +459,7 @@ struct PortForwardRuleDialog {
                   placeholder: $r('app.string.port_forward_field_ssh_port_placeholder')
                 })
                   .id('port-forward-input-ssh-port')
+                  .type(InputType.Number)
                   .height(42)
                   .padding({ left: 12, right: 12 })
                   .fontSize(15)
@@ -683,6 +695,7 @@ struct PortForwardRuleDialog {
               placeholder: $r('app.string.port_forward_field_target_port_placeholder')
             })
               .id('port-forward-input-target-port')
+              .type(InputType.Number)
               .height(42)
               .padding({ left: 12, right: 12 })
               .fontSize(15)
@@ -764,6 +777,7 @@ struct PortForwardRuleDialog {
     .height('100%')
     .constraintSize({ maxWidth: 520 })
     .padding({ top: 18, bottom: 16 })
+    .clip(true)
     .id('port-forward-rule-dialog')
   }
 }
@@ -777,43 +791,112 @@ export struct PortForwardSettings {
   @Prop canvasBackground: ResourceColor = $r('sys.color.background_secondary');
   @Prop groupBackground: ResourceColor = $r('sys.color.comp_background_primary');
   @Prop @Watch('onVpnConnectedChanged') vpnConnected: boolean = false;
+  @Prop @Watch('onPageActiveChanged') pageActive: boolean = true;
+  @Prop @Watch('onAppLockRequiredChanged') appLockRequired: boolean = false;
   @Prop peers: PeerSummary[] = [];
   onCopyAddress: (address: string) => void = (_address: string) => {};
-  onRuleCountChanged: (enabledCount: number) => void = (_count: number) => {};
+  onRuleCountChanged: (enabledCount: number, totalCount: number) => void = (_count: number, _total: number) => {};
+  onDialogVisibilityChanged: (visible: boolean) => void = (_visible: boolean) => {};
 
   @State private rules: PortForwardRule[] = [];
   @State private savedSecretIds: string[] = [];
   @State private statusSnapshot: PortForwardSnapshot = emptyPortForwardSnapshot();
   @State private busy: boolean = false;
   @State private saveErrorVisible: boolean = false;
+  @State private toggleConflictVisible: boolean = false;
   private statusTimer: number = -1;
   private ruleDialogController?: CustomDialogController;
   private activeComponent: boolean = false;
+  private appInBackground: boolean = false;
+  private refreshInFlight: boolean = false;
+  private statusEpoch: number = 0;
+  private readonly appBackgroundListener: () => void = () => {
+    this.appInBackground = true;
+    this.stopPolling();
+    this.closeRuleDialog();
+  };
+  private readonly appForegroundListener: () => void = () => {
+    this.appInBackground = false;
+    this.syncPollingState();
+    if (this.shouldPollStatus()) {
+      void this.refreshStatus();
+    }
+  };
 
   aboutToAppear(): void {
     this.activeComponent = true;
+    this.appInBackground = false;
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.on(APP_BACKGROUND_EVENT, this.appBackgroundListener);
+      context.eventHub.on(APP_FOREGROUND_EVENT, this.appForegroundListener);
+    } catch (_error) {}
     const filesDir: string = this.filesDir();
     this.rules = PortForwardService.loadRules(filesDir);
     this.savedSecretIds = Array.from(PortForwardCredentialVault.listSavedRuleIds(filesDir));
     this.notifyEnabledCount();
-    this.statusSnapshot = PortForwardService.readCachedStatus(filesDir);
-    if (this.vpnConnected) {
+    this.statusSnapshot = this.vpnConnected ? PortForwardService.readCachedStatus(filesDir) : emptyPortForwardSnapshot();
+    if (this.shouldPollStatus()) {
       void this.refreshStatus();
     }
-    this.startPolling();
+    this.syncPollingState();
   }
 
   aboutToDisappear(): void {
     this.activeComponent = false;
+    this.statusEpoch++;
     this.stopPolling();
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      context.eventHub.off(APP_BACKGROUND_EVENT, this.appBackgroundListener);
+      context.eventHub.off(APP_FOREGROUND_EVENT, this.appForegroundListener);
+    } catch (_error) {}
+    this.closeRuleDialog();
+  }
+
+  private closeRuleDialog(): void {
+    const hadDialog: boolean = this.ruleDialogController !== undefined;
     this.ruleDialogController?.close();
     this.ruleDialogController = undefined;
+    if (hadDialog) {
+      this.onDialogVisibilityChanged(false);
+    }
+  }
+
+  private shouldPollStatus(): boolean {
+    return this.activeComponent && !this.appInBackground && this.pageActive && this.vpnConnected;
+  }
+
+  private syncPollingState(): void {
+    if (this.shouldPollStatus()) {
+      this.startPolling();
+    } else {
+      this.stopPolling();
+    }
+  }
+
+  private onPageActiveChanged(): void {
+    if (!this.activeComponent) {
+      return;
+    }
+    this.syncPollingState();
+    if (this.shouldPollStatus()) {
+      void this.refreshStatus();
+    }
+  }
+
+  private onAppLockRequiredChanged(): void {
+    if (this.appLockRequired) {
+      this.closeRuleDialog();
+    }
   }
 
   private onVpnConnectedChanged(): void {
     if (!this.activeComponent) {
       return;
     }
+    this.statusEpoch++;
+    this.syncPollingState();
     if (this.vpnConnected) {
       void this.syncCurrentRules();
     } else {
@@ -831,9 +914,11 @@ export struct PortForwardSettings {
   }
 
   private startPolling(): void {
-    this.stopPolling();
+    if (this.statusTimer >= 0) {
+      return;
+    }
     this.statusTimer = setInterval(() => {
-      if (this.activeComponent && this.vpnConnected && !this.busy) {
+      if (this.shouldPollStatus() && !this.busy && !this.refreshInFlight) {
         void this.refreshStatus();
       }
     }, 2000);
@@ -848,17 +933,26 @@ export struct PortForwardSettings {
 
   private notifyEnabledCount(): void {
     const enabledCount: number = this.rules.filter((rule: PortForwardRule) => rule.enabled).length;
-    this.onRuleCountChanged(enabledCount);
+    this.onRuleCountChanged(enabledCount, this.rules.length);
   }
 
   private async refreshStatus(): Promise<void> {
+    if (this.refreshInFlight || !this.vpnConnected) {
+      return;
+    }
     const filesDir: string = this.filesDir();
     if (filesDir.length === 0) {
       return;
     }
-    const snapshot: PortForwardSnapshot = await PortForwardService.queryStatus(filesDir);
-    if (this.activeComponent) {
-      this.statusSnapshot = snapshot;
+    const epoch: number = this.statusEpoch;
+    this.refreshInFlight = true;
+    try {
+      const snapshot: PortForwardSnapshot = await PortForwardService.queryStatus(filesDir);
+      if (this.activeComponent && this.vpnConnected && epoch === this.statusEpoch) {
+        this.statusSnapshot = snapshot;
+      }
+    } finally {
+      this.refreshInFlight = false;
     }
   }
 
@@ -867,10 +961,11 @@ export struct PortForwardSettings {
     if (filesDir.length === 0) {
       return;
     }
+    const epoch: number = ++this.statusEpoch;
     this.busy = true;
     try {
       const snapshot: PortForwardSnapshot = await PortForwardService.syncToExtension(filesDir, this.rules);
-      if (this.activeComponent) {
+      if (this.activeComponent && this.vpnConnected && epoch === this.statusEpoch) {
         this.statusSnapshot = snapshot;
       }
     } finally {
@@ -880,24 +975,27 @@ export struct PortForwardSettings {
     }
   }
 
-  private commitRules(nextRules: PortForwardRule[]): void {
+  private commitRules(nextRules: PortForwardRule[]): boolean {
     const filesDir: string = this.filesDir();
     if (filesDir.length === 0) {
       this.saveErrorVisible = true;
-      return;
+      return false;
     }
     if (!PortForwardService.saveRules(filesDir, nextRules)) {
       this.saveErrorVisible = true;
-      return;
+      return false;
     }
     this.saveErrorVisible = false;
+    this.toggleConflictVisible = false;
     this.rules = nextRules;
     this.notifyEnabledCount();
     if (this.vpnConnected) {
       void this.syncCurrentRules();
     } else {
+      this.statusEpoch++;
       this.statusSnapshot = emptyPortForwardSnapshot();
     }
+    return true;
   }
 
   private toggleRule(ruleId: string, enabled: boolean): void {
@@ -911,6 +1009,12 @@ export struct PortForwardSettings {
     const existing: PortForwardRule = this.rules[index];
     const updated: PortForwardRule = stripPortForwardRuntimeSecrets(existing);
     updated.enabled = enabled;
+    if (enabled && validatePortForwardRule(updated, this.rules) !== '') {
+      this.toggleConflictVisible = true;
+      // Trigger @State re-render so the Toggle snaps back to disabled.
+      this.rules = this.rules.slice();
+      return;
+    }
     const next: PortForwardRule[] = this.rules.slice();
     next[index] = updated;
     this.commitRules(next);
@@ -950,20 +1054,40 @@ export struct PortForwardSettings {
   ): Promise<void> {
     const filesDir: string = this.filesDir();
     if (filesDir.length === 0) {
-      this.saveErrorVisible = true;
+      if (this.activeComponent) {
+        this.saveErrorVisible = true;
+      }
       return;
     }
-    this.busy = true;
+    if (this.activeComponent) {
+      this.busy = true;
+    }
+    const clearStoredSecretAfterCommit: boolean = savedRule.mode !== 'ssh' || savedRule.sshAuthType === 'tailscale';
     try {
-      if (savedRule.mode !== 'ssh' || savedRule.sshAuthType === 'tailscale') {
-        await PortForwardCredentialVault.deleteSecret(filesDir, savedRule.id);
-      } else if (!preserveExistingSecret && secret !== null) {
-        await PortForwardCredentialVault.saveSecret(filesDir, savedRule.id, secret);
+      if (!clearStoredSecretAfterCommit) {
+        if (!preserveExistingSecret && secret !== null) {
+          await PortForwardCredentialVault.saveSecret(filesDir, savedRule.id, secret);
+        } else if (preserveExistingSecret && secret !== null && secret.passphrase !== undefined &&
+          savedRule.sshAuthType === 'key') {
+          const existing: PortForwardSshSecret | null =
+            await PortForwardCredentialVault.loadSecret(filesDir, savedRule.id);
+          if (existing === null || existing.privateKey === undefined || existing.privateKey.trim().length === 0) {
+            throw new Error('missing_stored_key');
+          }
+          await PortForwardCredentialVault.saveSecret(filesDir, savedRule.id, {
+            privateKey: existing.privateKey,
+            passphrase: secret.passphrase
+          });
+        }
       }
-      this.savedSecretIds = Array.from(PortForwardCredentialVault.listSavedRuleIds(filesDir));
     } catch (_err) {
-      this.saveErrorVisible = true;
-      this.busy = false;
+      if (this.activeComponent) {
+        this.saveErrorVisible = true;
+        this.busy = false;
+      }
+      return;
+    }
+    if (!this.activeComponent) {
       return;
     }
     this.busy = false;
@@ -974,11 +1098,21 @@ export struct PortForwardSettings {
     } else {
       next.push(savedRule);
     }
-    this.commitRules(next);
+    if (!this.commitRules(next)) {
+      return;
+    }
+    if (clearStoredSecretAfterCommit) {
+      try {
+        await PortForwardCredentialVault.deleteSecret(filesDir, savedRule.id);
+      } catch (_err) {}
+    }
+    if (this.activeComponent) {
+      this.savedSecretIds = Array.from(PortForwardCredentialVault.listSavedRuleIds(filesDir));
+    }
   }
 
   private openRuleDialog(isEditing: boolean, initialRule: PortForwardRule, hasStoredSecret: boolean): void {
-    this.ruleDialogController?.close();
+    this.closeRuleDialog();
     this.ruleDialogController = new CustomDialogController({
       builder: PortForwardRuleDialog({
         isEditing: isEditing,
@@ -997,8 +1131,10 @@ export struct PortForwardSettings {
       systemMaterial: LightAppearance.dialog(this.glowLevel),
       onDidDisappear: () => {
         this.ruleDialogController = undefined;
+        this.onDialogVisibilityChanged(false);
       }
     });
+    this.onDialogVisibilityChanged(true);
     this.ruleDialogController.open();
   }
 
@@ -1315,6 +1451,7 @@ export struct PortForwardSettings {
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .backgroundColor(this.ruleStatusBackground(rule))
           .borderRadius(8)
+          .constraintSize({ maxWidth: '100%' })
       }
       .width('100%')
 
@@ -1390,9 +1527,10 @@ export struct PortForwardSettings {
       Column({ space: UiTokens.GROUP_GAP }) {
         this.IntroCard()
 
-        if (this.saveErrorVisible) {
+        if (this.saveErrorVisible || this.toggleConflictVisible) {
           Column() {
-            Text($r('app.string.port_forward_error_save_failed'))
+            Text(this.toggleConflictVisible ?
+              $r('app.string.port_forward_error_port_conflict') : $r('app.string.port_forward_error_save_failed'))
               .fontSize(UiTokens.CAPTION_SIZE)
               .fontColor($r('app.color.status_error'))
               .width('100%')

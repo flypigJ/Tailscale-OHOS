@@ -301,8 +301,9 @@ func classifyPortForwardBindError(err error) (string, string) {
 }
 
 type udpForwardSession struct {
-	remoteConn net.Conn
-	clientAddr net.Addr
+	remoteConn     net.Conn
+	clientAddr     net.Addr
+	lastActiveNano atomic.Int64
 }
 
 type activePortForward struct {
@@ -476,6 +477,7 @@ func (af *activePortForward) stop() {
 		closers = append(closers, c)
 	}
 	clear(af.conns)
+	udpCount := int32(len(af.udpSessions))
 	for _, session := range af.udpSessions {
 		if session != nil && session.remoteConn != nil {
 			closers = append(closers, session.remoteConn)
@@ -484,6 +486,9 @@ func (af *activePortForward) stop() {
 	clear(af.udpSessions)
 	clear(af.pendingDials)
 	af.mu.Unlock()
+	if udpCount > 0 {
+		af.activeConns.Add(-udpCount)
+	}
 
 	if sshDialer != nil {
 		sshDialer.close()
@@ -562,12 +567,15 @@ func (af *activePortForward) waitAcceptBackoff(delay *time.Duration) bool {
 
 func (af *activePortForward) snapshotStatus() portForwardRuleStatus {
 	af.mu.Lock()
+	closed := af.closed
 	errCode := af.lastErrCode
 	errMsg := af.lastErrMessage
 	af.mu.Unlock()
 	state := "listening"
 	if errCode == "listener_failed" {
 		state = "error"
+	} else if closed {
+		state = "stopped"
 	}
 	return portForwardRuleStatus{
 		ID:                af.rule.ID,
@@ -679,16 +687,28 @@ func (af *activePortForward) handleTCPConn(localConn net.Conn) {
 		wg.Done()
 	}, func() {
 		defer wg.Done()
-		copyStreamWithCounter(localConn, remoteConn, &af.rxBytes)
+		writeFailed := copyStreamWithCounter(localConn, remoteConn, &af.rxBytes)
 		closeWriteIfSupported(localConn)
+		if writeFailed {
+			_ = remoteConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_ = localConn.Close()
+		} else {
+			_ = localConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		}
 	})
 
-	copyStreamWithCounter(remoteConn, localConn, &af.txBytes)
+	writeFailed := copyStreamWithCounter(remoteConn, localConn, &af.txBytes)
 	closeWriteIfSupported(remoteConn)
+	if writeFailed {
+		_ = localConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = remoteConn.Close()
+	} else {
+		_ = remoteConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	}
 	wg.Wait()
 }
 
-func copyStreamWithCounter(dst io.Writer, src io.Reader, counter *atomic.Int64) {
+func copyStreamWithCounter(dst io.Writer, src io.Reader, counter *atomic.Int64) bool {
 	buf := make([]byte, 32*1024)
 	for {
 		n, readErr := src.Read(buf)
@@ -698,11 +718,11 @@ func copyStreamWithCounter(dst io.Writer, src io.Reader, counter *atomic.Int64) 
 				counter.Add(int64(written))
 			}
 			if writeErr != nil {
-				return
+				return true
 			}
 		}
 		if readErr != nil {
-			return
+			return false
 		}
 	}
 }
@@ -803,6 +823,7 @@ func (af *activePortForward) dispatchUDPDatagram(pc net.PacketConn, clientAddr n
 			remoteConn: remoteConn,
 			clientAddr: clientAddr,
 		}
+		session.lastActiveNano.Store(time.Now().UnixNano())
 		af.udpSessions[clientKey] = session
 		af.activeConns.Add(1)
 		af.mu.Unlock()
@@ -820,10 +841,12 @@ func (af *activePortForward) dispatchUDPDatagram(pc net.PacketConn, clientAddr n
 func (af *activePortForward) writeUDPUpstream(
 	clientKey string, session *udpForwardSession, remoteConn net.Conn, payload []byte,
 ) {
-	_ = remoteConn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	now := time.Now()
+	_ = remoteConn.SetWriteDeadline(now.Add(5 * time.Second))
 	written, err := remoteConn.Write(payload)
 	if written > 0 {
 		af.txBytes.Add(int64(written))
+		session.lastActiveNano.Store(now.UnixNano())
 	}
 	if err != nil {
 		af.removeUDPSession(clientKey, session)
@@ -837,6 +860,7 @@ func (af *activePortForward) readUDPReplyLoop(pc net.PacketConn, clientKey strin
 		_ = session.remoteConn.SetReadDeadline(time.Now().Add(udpSessionIdleTimeout))
 		n, err := session.remoteConn.Read(buf)
 		if n > 0 {
+			session.lastActiveNano.Store(time.Now().UnixNano())
 			written, writeErr := pc.WriteTo(buf[:n], session.clientAddr)
 			if written > 0 {
 				af.rxBytes.Add(int64(written))
@@ -846,6 +870,13 @@ func (af *activePortForward) readUDPReplyLoop(pc net.PacketConn, clientKey strin
 			}
 		}
 		if err != nil {
+			var netErr net.Error
+			if !af.isClosed() && errors.As(err, &netErr) && netErr.Timeout() {
+				lastNano := session.lastActiveNano.Load()
+				if lastNano > 0 && time.Since(time.Unix(0, lastNano)) < udpSessionIdleTimeout {
+					continue
+				}
+			}
 			return
 		}
 	}
@@ -902,17 +933,58 @@ func (m *portForwardManager) retire(generation uint64) portForwardSnapshot {
 	if generation > m.generation {
 		m.generation = generation
 	}
+	m.hostKeys = newSSHHostKeyStore("")
 	m.mu.Unlock()
 	return m.stopAll()
 }
 
+// statusOrStopIfAtMost stops active forwards when no server is running at generation, without
+// disturbing a newer backend generation that started concurrently.
+func (m *portForwardManager) statusOrStopIfAtMost(generation uint64) portForwardSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if generation != 0 && generation < m.generation {
+		return m.snapshotLocked()
+	}
+	m.stopAllLocked()
+	m.running = false
+	for i := range m.orderedRules {
+		r := m.orderedRules[i]
+		if st, ok := m.staticStatuses[r.ID]; ok && st.State == "error" && st.ErrorCode != "" &&
+			st.ErrorCode != "port_in_use" && st.ErrorCode != "bind_failed" {
+			continue
+		}
+		m.staticStatuses[r.ID] = portForwardRuleStatus{
+			ID:         r.ID,
+			Mode:       r.Mode,
+			Protocol:   r.Protocol,
+			BindAddr:   r.BindAddr,
+			LocalPort:  r.LocalPort,
+			TargetHost: r.TargetHost,
+			TargetPort: r.TargetPort,
+			State:      "stopped",
+		}
+	}
+	snapshot := m.snapshotLocked()
+	snapshot.State = "stopped"
+	return snapshot
+}
+
 func (m *portForwardManager) sync(rules []portForwardRule, dialFn portForwardDialFunc) portForwardSnapshot {
-	return m.syncGeneration(rules, dialFn, 0)
+	return m.syncGenerationWithHostKeys(rules, dialFn, 0, "")
 }
 
 // syncGeneration applies rules with the dialer of backend generation; 0 skips the generation check.
 func (m *portForwardManager) syncGeneration(
 	rules []portForwardRule, dialFn portForwardDialFunc, generation uint64,
+) portForwardSnapshot {
+	return m.syncGenerationWithHostKeys(rules, dialFn, generation, "")
+}
+
+// syncGenerationWithHostKeys applies rules for backend generation and binds SSH host-key pins to
+// hostKeyPath atomically under m.mu so stale syncs cannot overwrite active profile pins or listeners.
+func (m *portForwardManager) syncGenerationWithHostKeys(
+	rules []portForwardRule, dialFn portForwardDialFunc, generation uint64, hostKeyPath string,
 ) portForwardSnapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -925,18 +997,11 @@ func (m *portForwardManager) syncGeneration(
 			ErrorMessage:  "too_many_rules",
 		}
 	}
-	if generation != 0 && dialFn != nil {
-		if generation < m.generation {
-			snapshot := m.snapshotLocked()
-			snapshot.ErrorMessage = "stale_backend"
-			return snapshot
-		}
-		if generation > m.generation {
-			m.stopAllLocked()
-			m.generation = generation
-		}
+	if generation != 0 && generation < m.generation {
+		snapshot := m.snapshotLocked()
+		snapshot.ErrorMessage = "stale_backend"
+		return snapshot
 	}
-	m.retainHostKeysLocked(rules)
 
 	if dialFn == nil {
 		m.stopAllLocked()
@@ -960,6 +1025,16 @@ func (m *portForwardManager) syncGeneration(
 		}
 		return m.snapshotLocked()
 	}
+
+	if generation > m.generation {
+		m.stopAllLocked()
+		m.generation = generation
+	}
+	if hostKeyPath != "" && (m.hostKeys == nil || m.hostKeys.path != hostKeyPath) {
+		m.stopAllLocked()
+		m.hostKeys = newSSHHostKeyStore(hostKeyPath)
+	}
+	m.retainHostKeysLocked(rules)
 
 	seenIDs := make(map[string]struct{}, len(rules))
 	seenPorts := make(map[string]struct{}, len(rules))

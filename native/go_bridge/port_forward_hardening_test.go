@@ -267,3 +267,98 @@ func TestPortForwardSSHHostKeyPinnedOnFirstUse(t *testing.T) {
 		t.Fatalf("a rule re-created after deletion should pin the new key: %v", err)
 	}
 }
+
+func TestPortForwardStaleStoppedSyncAndStatusDoNotKillNewerGeneration(t *testing.T) {
+	echoHost, echoPort, stopEcho := startTCPEchoServer(t)
+	defer stopEcho()
+	port := reserveFreeTCPPort(t)
+	pinA := filepath.Join(t.TempDir(), "profile-a-pins.json")
+	pinB := filepath.Join(t.TempDir(), "profile-b-pins.json")
+	if err := os.WriteFile(pinB, []byte(`{"ssh-rule|100.64.0.9:22":"SHA256:keepme"}`), 0o600); err != nil {
+		t.Fatalf("seed pinB: %v", err)
+	}
+	rules := []portForwardRule{
+		{
+			ID: "gen2", Protocol: "tcp", BindAddr: "127.0.0.1", LocalPort: port,
+			TargetHost: echoHost, TargetPort: echoPort, Enabled: true,
+		},
+		{
+			ID: "ssh-rule", Mode: portForwardModeSSH, Protocol: "tcp", BindAddr: "127.0.0.1", LocalPort: port + 1,
+			TargetHost: "127.0.0.1", TargetPort: 80, Enabled: false,
+			SshHost: "100.64.0.9", SshPort: 22, SshUser: "ops", SshAuthType: sshAuthTailscale,
+		},
+	}
+
+	mgr := newPortForwardManager()
+	defer mgr.stopAll()
+	snap := mgr.syncGenerationWithHostKeys(rules, directDial, 2, pinB)
+	if snap.Rules[0].State != "listening" {
+		t.Fatalf("gen2 not listening: %+v", snap)
+	}
+
+	// Delayed "status" and stopped "sync" from older generation 1 must not tear down generation 2
+	// or switch m.hostKeys back to profile A.
+	stFromOldStatus := mgr.statusOrStopIfAtMost(1)
+	if stFromOldStatus.Rules[0].State != "listening" {
+		t.Fatalf("old status call stopped generation 2: %+v", stFromOldStatus)
+	}
+	staleStoppedSync := mgr.syncGenerationWithHostKeys(nil, nil, 1, pinA)
+	if staleStoppedSync.ErrorMessage != "stale_backend" {
+		t.Fatalf("stale stopped sync = %+v, want stale_backend", staleStoppedSync)
+	}
+	if conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 2*time.Second); err != nil {
+		t.Fatalf("generation 2 listener was killed by stale call: %v", err)
+	} else {
+		_ = conn.Close()
+	}
+	mgr.mu.Lock()
+	gotPath := mgr.hostKeys.path
+	mgr.mu.Unlock()
+	if gotPath != pinB {
+		t.Fatalf("hostKeys.path = %q, want %q", gotPath, pinB)
+	}
+
+	// A stopped sync at the current generation stops listeners without wiping persisted pins on disk.
+	mgr.syncGenerationWithHostKeys(nil, nil, 2, pinB)
+	rawPinB, err := os.ReadFile(pinB)
+	if err != nil || string(rawPinB) != `{"ssh-rule|100.64.0.9:22":"SHA256:keepme"}` {
+		t.Fatalf("stopped sync modified persisted host-key pins: %q, err=%v", string(rawPinB), err)
+	}
+}
+
+func TestPortForwardUDPStopResetsActiveConnectionsAndClosedSnapshot(t *testing.T) {
+	echoHost, echoPort, stopEcho := startUDPEchoServer(t)
+	defer stopEcho()
+	localPort := reserveFreeUDPPort(t)
+	mgr := newPortForwardManager()
+	defer mgr.stopAll()
+	mgr.sync([]portForwardRule{{
+		ID: "u1", Protocol: "udp", BindAddr: "127.0.0.1",
+		LocalPort: localPort, TargetHost: echoHost, TargetPort: echoPort, Enabled: true,
+	}}, directDial)
+
+	conn, err := net.DialTimeout("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial udp: %v", err)
+	}
+	defer conn.Close()
+	_, _ = conn.Write([]byte("hi"))
+	buf := make([]byte, 16)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _ = conn.Read(buf)
+
+	mgr.mu.Lock()
+	af := mgr.active["u1"]
+	mgr.mu.Unlock()
+	if af.activeConns.Load() < 1 {
+		t.Fatalf("expected active UDP session before stop")
+	}
+	af.stop()
+	if got := af.activeConns.Load(); got != 0 {
+		t.Fatalf("activeConns after stop() = %d, want 0", got)
+	}
+	if st := af.snapshotStatus(); st.State != "stopped" {
+		t.Fatalf("snapshotStatus after stop() = %q, want stopped", st.State)
+	}
+}
+
