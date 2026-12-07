@@ -22,6 +22,7 @@ export class VpnAutoRecovery {
   private observerGeneration: number = 0;
 
   restore(filesDir: string): void {
+    this.cancel();
     try {
       const path: string = `${filesDir}/vpn-connect-intent.json`;
       if (fileIo.statSync(path).size > 1024) return;

@@ -1125,6 +1125,10 @@ export class VpnSessionController {
       return;
     }
     this.vpnCommandStateMachine.complete(this.connectCommandId, VpnCommandState.STOPPED);
+    this.vpnAutoRecoveryCommandId = 0;
+    if (this.vpnAutoRecovery.wanted() && !this.vpnAutoRecovery.armed()) {
+      this.cancelVpnAutoRecovery();
+    }
     this.vpnFailedExtensionRecoveryInFlight = true;
     this.clearVpnBackendHandoffFiles();
     this.host.recordDiagnosticEvent('vpn_failed_extension_stop_requested', 'recovery');
@@ -1136,8 +1140,10 @@ export class VpnSessionController {
         }
         this.host.recordDiagnosticEvent('vpn_failed_extension_stopped', 'recovery');
         this.host.setVpnStatus(failedStatus);
-        this.startBackend(false);
-        this.host.scheduleLifecycleTask(() => this.refreshBackendStatus(), 1500);
+        if (!this.vpnAutoRecovery.armed()) {
+          this.startBackend(false);
+          this.host.scheduleLifecycleTask(() => this.refreshBackendStatus(), 1500);
+        }
       })
       .catch((error: BusinessError) => {
         if (generation !== this.vpnCommandStateMachine.currentLifecycleGeneration()) {
@@ -1782,6 +1788,7 @@ export class VpnSessionController {
       this.host.recordDiagnosticEvent('vpn_authorization_declined', 'system');
     });
     this.clearVpnBackendHandoffFiles();
+    VpnStopOrigin.clearAppStop(this.host.getFilesDir());
     this.preemptUiBackendForConnect();
     this.host.setVpnStatus('Requesting HarmonyOS VPN authorization');
     const want: Want = this.vpnWant();

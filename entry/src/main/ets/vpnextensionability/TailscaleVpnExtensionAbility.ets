@@ -30,7 +30,7 @@ import { PhysicalDnsService, PhysicalDnsSnapshot } from '../services/PhysicalDns
 import { DnsRuntimeService, DnsSystemPlan } from '../services/DnsRuntimeService';
 import BuildProfile from 'BuildProfile';
 import { DnsRebuildPolicy } from '../services/DnsRebuildPolicy';
-import { VpnStopOrigin } from '../services/VpnStopOrigin';
+import { VPN_APP_STOP_FILE_NAME, VpnStopOrigin } from '../services/VpnStopOrigin';
 import { PortForwardService } from '../services/PortForwardService';
 import { PortForwardCredentialVault } from '../services/PortForwardCredentialVault';
 import { VpnExtensionRpcServer, VpnRawRpcEnvelope } from '../services/VpnExtensionRpcChannel';
@@ -398,6 +398,9 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     // stop request. Never let that stale request stop a newly created session.
     this.writeTextFile(`${this.context.filesDir}/${VPN_STOP_REQUEST_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${VPN_STOP_RESPONSE_FILE_NAME}`, '');
+    this.writeTextFile(`${this.context.filesDir}/${VPN_APP_STOP_FILE_NAME}`, '');
+    this.createdAtMs = Date.now();
+    this.terminalDestroyPublished = false;
     this.writeTextFile(`${this.context.filesDir}/${VPN_BACKEND_HANDOFF_REQUEST_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${VPN_BACKEND_HANDOFF_RESPONSE_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${LOCAL_SEND_REFRESH_REQUEST_FILE_NAME}`, '');
@@ -2945,6 +2948,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
 
   private backendSnapshotMs: number = 0;
   private backendQueryFailureSinceMs: number = 0;
+  private createdAtMs: number = 0;
+  private terminalDestroyPublished: boolean = false;
 
   // The UI, the background-task keeper and RPC callers all treat a published FAILED status as a dead
   // tunnel. A failed periodic query does not mean the tunnel stopped, so keep publishing the last good
@@ -2971,6 +2976,12 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private writeStatus(status: string): void {
+    if (this.terminalDestroyPublished) {
+      return;
+    }
+    if (!status.startsWith('FAILED | backend status')) {
+      this.backendQueryFailureSinceMs = 0;
+    }
     const maskRebuild: boolean = this.dnsInternalRebuild &&
       !(status.includes('state=Running') && status.includes('tun=true')) &&
       !status.startsWith('FAILED') && !/disconnect|stopped|destroyed/i.test(status);
@@ -2982,6 +2993,9 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   }
 
   private writeCurrentStatusHeartbeat(): void {
+    if (this.terminalDestroyPublished) {
+      return;
+    }
     this.writeAtomicTextFile(`${this.context.filesDir}/${VPN_PROBE_STATUS_FILE_NAME}`,
       `${this.currentVisibleStatus} | heartbeatMs=${Date.now()} | snapshotMs=${this.backendSnapshotMs}`);
   }
@@ -3098,6 +3112,7 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         JSON.stringify(emptyPortForwardSnapshot()));
     }
     this.writeStatus(this.destroyedStatus());
+    this.terminalDestroyPublished = true;
     hilog.info(DOMAIN, TAG, 'VPN extension destroyed');
   }
 
@@ -3105,6 +3120,6 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   // another VPN). The UI must not auto-reconnect after the latter.
   private destroyedStatus(): string {
     return VpnStopOrigin.destroyedStatus(this.explicitStopRequested ||
-      VpnStopOrigin.appStopRequested(this.context.filesDir, Date.now()));
+      VpnStopOrigin.appStopRequested(this.context.filesDir, Date.now(), this.createdAtMs ?? 0));
   }
 }

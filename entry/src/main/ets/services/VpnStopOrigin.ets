@@ -22,8 +22,8 @@ export class VpnStopOrigin {
     return JSON.stringify(record);
   }
 
-  /** True when the app asked for a stop within the freshness window. Unknown means outside. */
-  static appStopRequested(filesDir: string, nowMs: number): boolean {
+  /** True when the app asked for a stop within the freshness window and after minRequestedAtMs. */
+  static appStopRequested(filesDir: string, nowMs: number, minRequestedAtMs: number = 0): boolean {
     try {
       const path: string = `${filesDir}/${VPN_APP_STOP_FILE_NAME}`;
       if (fileIo.statSync(path).size > VPN_APP_STOP_MAX_BYTES) {
@@ -31,9 +31,32 @@ export class VpnStopOrigin {
       }
       const record: VpnAppStopRecord = JSON.parse(fileIo.readTextSync(path)) as VpnAppStopRecord;
       const ageMs: number = nowMs - record.requestedAtMs;
-      return Number.isSafeInteger(record.requestedAtMs) && ageMs >= 0 && ageMs <= VPN_APP_STOP_FRESH_MS;
+      return Number.isSafeInteger(record.requestedAtMs) &&
+        record.requestedAtMs >= minRequestedAtMs &&
+        ageMs >= 0 && ageMs <= VPN_APP_STOP_FRESH_MS;
     } catch (_error) {
       return false;
+    }
+  }
+
+  /** Clears any prior app-stop marker before a new extension session starts. */
+  static clearAppStop(filesDir: string): void {
+    const path: string = `${filesDir}/${VPN_APP_STOP_FILE_NAME}`;
+    try {
+      fileIo.unlinkSync(path);
+    } catch (_error) {
+      let file: fileIo.File | undefined = undefined;
+      try {
+        file = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+        fileIo.writeSync(file.fd, '');
+      } catch (_truncError) {
+      } finally {
+        if (file !== undefined) {
+          try {
+            fileIo.closeSync(file);
+          } catch (_closeError) {}
+        }
+      }
     }
   }
 
@@ -43,6 +66,6 @@ export class VpnStopOrigin {
 
   /** An outside stop of the session that the given intent token started. */
   static endsIntent(status: string, heartbeatMs: number, intentToken: number): boolean {
-    return status.startsWith(VPN_SYSTEM_STOP_STATUS) && intentToken > 0 && heartbeatMs > intentToken;
+    return status.startsWith(VPN_SYSTEM_STOP_STATUS) && intentToken > 0 && heartbeatMs >= intentToken;
   }
 }

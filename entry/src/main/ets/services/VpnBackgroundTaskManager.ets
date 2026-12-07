@@ -31,6 +31,7 @@ const KEEPALIVE_CHUNK_BYTES: number = 4096;
 interface VpnConnectionIntent {
   desired: boolean;
   requestedAtMs: number;
+  connectedAtMs?: number;
 }
 
 interface VpnRuntimeStatus {
@@ -712,12 +713,18 @@ export class VpnBackgroundTaskManager {
       const normalized: string = status.toLowerCase();
       if (normalized.includes('extension destroyed') || normalized.includes('vpn disconnected') ||
         normalized.includes('state=stopped') || normalized.startsWith('stopped') ||
-        (normalized.startsWith('failed') && !normalized.includes('status unavailable'))) {
+        (normalized.startsWith('failed') && !normalized.includes('status unavailable') &&
+          !normalized.startsWith('failed | backend status'))) {
+        // An involuntary failure while auto-recovery is armed stays 'unknown' so the 60 s grace
+        // window keeps the process unfrozen across the reconnect backoff; an outside system stop
+        // or user disconnect still releases the continuous task immediately.
+        const involuntaryRecoveryPending: boolean = !normalized.includes('system stop') &&
+          this.hasArmedConnectIntent(filesDir);
         // Terminal records are written once. They can be stale by the time
         // the UI resumes, but must belong to this connection, not an old one.
         const sessionBoundaryMs: number = Math.max(this.lastLiveHeartbeatMs,
           this.connectionRequestedAtMs(filesDir));
-        if (heartbeatMs >= sessionBoundaryMs) { result.state = 'disconnected'; }
+        if (!involuntaryRecoveryPending && heartbeatMs >= sessionBoundaryMs) { result.state = 'disconnected'; }
       } else if (ageMs <= VPN_STATUS_FRESH_MS &&
         normalized.includes('state=running') && normalized.includes('tun=true')) {
         this.lastLiveHeartbeatMs = Math.max(this.lastLiveHeartbeatMs, heartbeatMs);
@@ -752,6 +759,20 @@ export class VpnBackgroundTaskManager {
     const requestedAtMs: number = this.connectionRequestedAtMs(filesDir);
     const ageMs: number = Date.now() - requestedAtMs;
     return requestedAtMs > 0 && ageMs >= 0 && ageMs <= VPN_STATUS_GRACE_MS;
+  }
+
+  private hasArmedConnectIntent(filesDir: string): boolean {
+    try {
+      const intent: VpnConnectionIntent = JSON.parse(
+        fileIo.readTextSync(`${filesDir}/vpn-connect-intent.json`)) as VpnConnectionIntent;
+      const nowMs: number = Date.now();
+      return intent.desired === true &&
+        Number.isSafeInteger(intent.requestedAtMs) && intent.requestedAtMs > 0 && intent.requestedAtMs <= nowMs &&
+        typeof intent.connectedAtMs === 'number' && Number.isSafeInteger(intent.connectedAtMs) &&
+        intent.connectedAtMs >= intent.requestedAtMs && intent.connectedAtMs <= nowMs;
+    } catch (_error) {
+      return false;
+    }
   }
 
   private connectionRequestedAtMs(filesDir: string): number {

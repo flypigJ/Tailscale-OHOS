@@ -86,3 +86,26 @@ test('a held failure streak is recorded once for diagnostics', () => {
   for (let i = 0; i < 10; i++) { f.advance(1000); f.publish(QUERY_FAILED); }
   assert.equal(f.calls.events.filter(e => e[0] === 'vpn_backend_query_failure_held').length, 1);
 });
+
+test('a tunnel rebuild or fresh running writeStatus resets any prior query-failure timestamp', () => {
+  const clock = { now: 1_000_000 };
+  const sandbox = { ...constants(), Date: { now: () => clock.now } };
+  vm.createContext(sandbox);
+  vm.runInContext(method('publishBackendSnapshotStatus') + '\n' + method('writeStatus'), sandbox);
+  const heartbeats = [];
+  const owner = {
+    currentVisibleStatus: RUNNING, backendSnapshotMs: 0, backendQueryFailureSinceMs: 0,
+    dnsInternalRebuild: false, dnsBootstrapInFlight: false, terminalDestroyPublished: false,
+    writeStatus: sandbox.writeStatus,
+    writeCurrentStatusHeartbeat() { heartbeats.push(this.currentVisibleStatus); },
+    recordDiagnosticEvent() {}
+  };
+  sandbox.publishBackendSnapshotStatus.call(owner, QUERY_FAILED);
+  assert.equal(owner.backendQueryFailureSinceMs, 1_000_000);
+  // A DNS/TUN rebuild takes 35 seconds and publishes a fresh Running status directly via writeStatus.
+  clock.now += 35_000;
+  owner.writeStatus(RUNNING);
+  clock.now += 1_000;
+  sandbox.publishBackendSnapshotStatus.call(owner, QUERY_FAILED);
+  assert.equal(owner.currentVisibleStatus, RUNNING, 'new tunnel gets a fresh grace window instead of 0s grace');
+});

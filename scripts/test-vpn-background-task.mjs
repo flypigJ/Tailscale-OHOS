@@ -120,6 +120,20 @@ test('explicit disconnect promptly releases the task', async () => {
   assert.equal(f.manager.task, undefined);
 });
 
+test('involuntary failure while auto-recovery is armed keeps protection for grace window, but system stop releases immediately', async () => {
+  const f = fixture(); await f.start();
+  f.intent = { desired: true, requestedAtMs: f.now - 5000, connectedAtMs: f.now - 4000 };
+  f.status = `FAILED | VPN DNS | reconfiguration unavailable | heartbeatMs=${f.now}`;
+  await f.tick();
+  assert.equal(f.stops, 0, 'armed auto-recovery retains background protection across failure');
+  f.disconnected();
+  await f.tick();
+  assert.equal(f.stops, 0, 'recoverFailedVpnExtension stopping the failed instance still retains grace window');
+  f.status = `VPN extension destroyed | system stop | heartbeatMs=${f.now}`;
+  await f.tick();
+  assert.equal(f.stops, 1, 'an outside system stop releases protection immediately');
+});
+
 test('snapshot failure is uncertain and does not immediately revoke protection', async () => {
   const f = fixture(); await f.start();
   f.status = `FAILED | VPN backend | status unavailable | heartbeatMs=${f.now}`;

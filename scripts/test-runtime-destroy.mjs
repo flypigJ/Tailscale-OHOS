@@ -9,7 +9,7 @@ function method(name) {
   const start = new RegExp('^  (?:private )?(?:async )?' + name + '\\(', 'm').exec(source).index;
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
-const javascript = stripTypeScriptTypes('class Extension {\n' + ['onDestroy', 'destroyedStatus', 'finishDestroyedBackend', 'writeCurrentStatusHeartbeat'].map(method).join('\n') + '\n}\nglobalThis.Extension=Extension;');
+const javascript = stripTypeScriptTypes('class Extension {\n' + ['onDestroy', 'destroyedStatus', 'finishDestroyedBackend', 'writeStatus', 'writeCurrentStatusHeartbeat'].map(method).join('\n') + '\n}\nglobalThis.Extension=Extension;');
 function fixture() {
   const events=[]; let resolveDestroy;
   const gate = new Promise(resolve => { resolveDestroy=resolve; });
@@ -59,4 +59,14 @@ for (const [name, explicit, expected] of [
   const f=fixture(); const statuses=[]; f.e.explicitStopRequested=explicit; f.e.writeStatus=s=>statuses.push(s);
   f.e.onDestroy();
   assert.equal(statuses.at(-1), expected);
+});
+
+test('late async continuations after onDestroy cannot clobber the terminal destroyed status', () => {
+  const f=fixture(); delete f.e.writeStatus;
+  f.e.explicitStopRequested=false;
+  f.e.onDestroy();
+  assert.ok(f.e.status.startsWith('VPN extension destroyed | system stop'));
+  f.e.writeStatus('VPN disconnected | DNS transition cancelled');
+  f.e.writeCurrentStatusHeartbeat();
+  assert.ok(f.e.status.startsWith('VPN extension destroyed | system stop'));
 });

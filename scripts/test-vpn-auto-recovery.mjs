@@ -229,7 +229,9 @@ function controllerFixture() {
       f.startedWant = want;
       if (f.startGate) await f.startGate.promise;
       if (f.startError) throw f.startError;
-    }
+    },
+    stopVpnExtension: async () => { f.extensionStops = (f.extensionStops ?? 0) + 1; },
+    writeCommandFile: (dir, name, text) => { f.files.set(dir + '/' + name, text); return true; }
   };
   const c = new f.sandbox.VpnSessionController(host, {
     vpnAutoRecovery: f.policy,
@@ -542,6 +544,43 @@ test('the extension reports an outside stop only when the app did not ask for it
   assert.equal(e.destroyedStatus(), 'VPN extension destroyed | system stop', 'an old app stop does not cover a new stop');
   e.explicitStopRequested = true;
   assert.equal(e.destroyedStatus(), 'VPN extension destroyed');
+  // A stop record written before this extension instance was created cannot mask a later outside stop.
+  e.explicitStopRequested = false;
+  e.createdAtMs = f.now;
+  f.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: f.now - 1000 }));
+  assert.equal(e.destroyedStatus(), 'VPN extension destroyed | system stop');
+});
+test('starting a new extension clears stale app-stop records and same-ms outside stops end intent', () => {
+  const f = controllerFixture(); f.arm(); const token = f.policy.token();
+  f.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: f.now }));
+  f.activeCommand = 1; f.c.connectCommandId = 1;
+  f.c.requestVpnExtensionStart(1);
+  assert.equal(f.files.get('/files/vpn-app-stop.json') ?? '', '', 'new start clears old app-stop record');
+  probeStatus(f, 'VPN extension destroyed | system stop', token);
+  assert.equal(f.policy.wanted(), false, 'same-ms outside stop still ends the intent');
+});
+test('restore resets in-memory intent when the persisted intent file was deleted or cancelled', () => {
+  const f = fixture(); f.arm();
+  f.files.delete(f.intentFile);
+  f.policy.restore('/files');
+  assert.equal(f.policy.wanted(), false);
+  assert.equal(f.policy.armed(), false);
+});
+test('recoverFailedVpnExtension cancels unarmed intent and avoids UI backend churn while armed', async () => {
+  const fUnarmed = controllerFixture();
+  fUnarmed.policy.request(fUnarmed.now); fUnarmed.policy.save('/files');
+  fUnarmed.c.vpnCommandStateMachine.currentLifecycleGeneration = () => 1;
+  fUnarmed.c.recoverFailedVpnExtension('FAILED | VPN probe TUN | code=1');
+  await flush();
+  assert.equal(fUnarmed.policy.wanted(), false, 'failed initial manual connect cancels unarmed intent');
+  assert.equal(fUnarmed.uiBackendStarts ?? 0, 1);
+
+  const fArmed = controllerFixture(); fArmed.arm();
+  fArmed.c.vpnCommandStateMachine.currentLifecycleGeneration = () => 1;
+  fArmed.c.recoverFailedVpnExtension('FAILED | VPN DNS | reconfiguration unavailable');
+  await flush();
+  assert.equal(fArmed.policy.armed(), true, 'armed session stays eligible for auto-reconnect');
+  assert.equal(fArmed.uiBackendStarts ?? 0, 0, 'does not boot UI tsnet right before auto-reconnect');
 });
 
 
