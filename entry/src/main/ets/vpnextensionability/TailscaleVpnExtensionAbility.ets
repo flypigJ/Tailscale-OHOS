@@ -30,6 +30,7 @@ import { PhysicalDnsService, PhysicalDnsSnapshot } from '../services/PhysicalDns
 import { DnsRuntimeService, DnsSystemPlan } from '../services/DnsRuntimeService';
 import BuildProfile from 'BuildProfile';
 import { DnsRebuildPolicy } from '../services/DnsRebuildPolicy';
+import { VpnStopOrigin } from '../services/VpnStopOrigin';
 import { VpnExtensionRpcServer, VpnRawRpcEnvelope } from '../services/VpnExtensionRpcChannel';
 import {
   AccountSummary,
@@ -348,6 +349,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     this.startupIntentMs = typeof token === 'number' ? token : 0;
     if (!this.startupIntentAllowed()) {
       this.destroying = true;
+      // Rejecting a stale start is the app stopping itself, not an outside stop.
+      this.explicitStopRequested = true;
       // An authorization dialog can complete after cancellation or a newer
       // user request. That old start must never create a TUN.
       vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
@@ -2965,7 +2968,14 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       state: 'disconnected', reason: '', targets: [], incomingFiles: [], waitingFiles: [], inboxReason: '',
       transfer: finalTransfer
     });
-    this.writeStatus('VPN extension destroyed');
+    this.writeStatus(this.destroyedStatus());
     hilog.info(DOMAIN, TAG, 'VPN extension destroyed');
+  }
+
+  // onDestroy runs for app stops and for stops made outside the app (Settings, Control Center,
+  // another VPN). The UI must not auto-reconnect after the latter.
+  private destroyedStatus(): string {
+    return VpnStopOrigin.destroyedStatus(this.explicitStopRequested ||
+      VpnStopOrigin.appStopRequested(this.context.filesDir, Date.now()));
   }
 }

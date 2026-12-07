@@ -9,12 +9,14 @@ function method(name) {
   const start = new RegExp('^  (?:private )?(?:async )?' + name + '\\(', 'm').exec(source).index;
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
-const javascript = stripTypeScriptTypes('class Extension {\n' + ['onDestroy', 'finishDestroyedBackend', 'writeCurrentStatusHeartbeat'].map(method).join('\n') + '\n}\nglobalThis.Extension=Extension;');
+const javascript = stripTypeScriptTypes('class Extension {\n' + ['onDestroy', 'destroyedStatus', 'finishDestroyedBackend', 'writeCurrentStatusHeartbeat'].map(method).join('\n') + '\n}\nglobalThis.Extension=Extension;');
 function fixture() {
   const events=[]; let resolveDestroy;
   const gate = new Promise(resolve => { resolveDestroy=resolve; });
   const box={Date:{now:()=>1000},clearInterval(){},hilog:{info(){}},DOMAIN:0,TAG:''};
+  box.fileIo={statSync(){throw Error('missing');}};
   loadEtsModules('@tailscale/common/contracts/VpnIpcContracts', box);
+  loadEtsModules(['services/VpnStopOrigin'], box);
   vm.runInContext(javascript,box);
   const e=new box.Extension();
   Object.assign(e,{context:{filesDir:'/files'},explicitStopRequested:false,peerSnapshotRequestId:0,
@@ -47,4 +49,13 @@ test('actual destroy captures TUN and backend errors without suppressing complet
 test('liveness heartbeat does not refresh backend snapshot age',()=>{
   const f=fixture();f.e.writeCurrentStatusHeartbeat();
   assert.match(f.e.status,/heartbeatMs=1000/);assert.match(f.e.status,/snapshotMs=500/);
+});
+
+for (const [name, explicit, expected] of [
+  ['a stop made outside the app', false, 'VPN extension destroyed | system stop'],
+  ['an app-requested stop', true, 'VPN extension destroyed']
+]) test('actual destroy publishes ' + name + ' for the UI', () => {
+  const f=fixture(); const statuses=[]; f.e.explicitStopRequested=explicit; f.e.writeStatus=s=>statuses.push(s);
+  f.e.onDestroy();
+  assert.equal(statuses.at(-1), expected);
 });

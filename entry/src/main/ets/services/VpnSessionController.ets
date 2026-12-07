@@ -21,6 +21,7 @@ import {
 } from './NetworkSettingsGateway';
 import { SettingsPreferencesGateway } from './SettingsPreferencesGateway';
 import { VpnAutoRecovery } from './VpnAutoRecovery';
+import { VPN_APP_STOP_FILE_NAME, VpnStopOrigin } from './VpnStopOrigin';
 import {
   VpnCommandGateway,
   VpnCommandState,
@@ -948,6 +949,12 @@ export class VpnSessionController {
       const heartbeatIsFresh: boolean = heartbeatMs > 0 && heartbeatAgeMs >= 0 &&
         heartbeatAgeMs <= VPN_HEARTBEAT_FRESH_MS;
       const visibleStatus: string = persistedStatus.replace(/\s*\|\s*heartbeatMs=\d+/, '');
+      if (this.vpnAutoRecovery.wanted() &&
+        VpnStopOrigin.endsIntent(visibleStatus, heartbeatMs, this.vpnAutoRecovery.token())) {
+        // Settings, Control Center or another VPN stopped this session: do not fight the user.
+        this.host.recordDiagnosticEvent('vpn_system_stop_observed', 'recovery');
+        this.cancelVpnAutoRecovery();
+      }
       this.processVpnBackendHandoffRequest(filesDir, visibleStatus, heartbeatIsFresh);
       let extensionIsLive: boolean = heartbeatIsFresh && !visibleStatus.includes('destroyed');
       if (extensionIsLive && !this.vpnHeartbeatConfirmed) {
@@ -1122,7 +1129,7 @@ export class VpnSessionController {
     this.clearVpnBackendHandoffFiles();
     this.host.recordDiagnosticEvent('vpn_failed_extension_stop_requested', 'recovery');
     const generation: number = this.vpnCommandStateMachine.currentLifecycleGeneration();
-    this.vpnCommandGateway.stopVpnExtension(this.vpnWant())
+    this.stopVpnExtensionForApp()
       .then(() => {
         if (generation !== this.vpnCommandStateMachine.currentLifecycleGeneration()) {
           return;
@@ -1360,7 +1367,14 @@ export class VpnSessionController {
   }
 
   async stopVpnExtensionDirect(): Promise<void> {
-    await this.vpnCommandGateway.stopVpnExtension(this.vpnWant());
+    await this.stopVpnExtensionForApp();
+  }
+
+  /** Every app-initiated stop is recorded so the extension can tell it from an outside stop. */
+  stopVpnExtensionForApp(): Promise<void> {
+    this.vpnCommandGateway.writeCommandFile(this.host.getFilesDir(), VPN_APP_STOP_FILE_NAME,
+      VpnStopOrigin.appStopRecord(Date.now()));
+    return this.vpnCommandGateway.stopVpnExtension(this.vpnWant());
   }
 
   async stopBackendDirect(): Promise<string> {
@@ -1873,7 +1887,7 @@ export class VpnSessionController {
 
   finishVpnExtensionStop(commandId: number): void {
     this.stopVpnStopPolling();
-    this.vpnCommandGateway.stopVpnExtension(this.vpnWant())
+    this.stopVpnExtensionForApp()
       .then(() => {
         this.lastSelfDisconnectCompletedAtMs = Date.now();
         if (!this.vpnCommandStateMachine.isActive(commandId) &&
@@ -1927,7 +1941,7 @@ export class VpnSessionController {
     this.clearVpnBackendHandoffFiles();
     this.host.setVpnStatus('Stopping this app VPN after system VPN conflict');
     this.host.recordDiagnosticEvent('vpn_conflict_self_disconnect_requested', 'cleanup');
-    this.vpnCommandGateway.stopVpnExtension(this.vpnWant())
+    this.stopVpnExtensionForApp()
       .then(() => this.finishVpnConflictCleanup())
       .catch((error: BusinessError) => {
         this.host.recordDiagnosticEvent('vpn_conflict_self_disconnect_failed', 'cleanup', error.code);
@@ -1951,7 +1965,7 @@ export class VpnSessionController {
     this.host.recordDiagnosticEvent('vpn_conflict_acknowledged', 'dialog');
     this.stopConnectionPolling();
     this.host.recordDiagnosticEvent('vpn_conflict_confirm_disconnect_requested', 'cleanup');
-    this.vpnCommandGateway.stopVpnExtension(this.vpnWant())
+    this.stopVpnExtensionForApp()
       .then(() => {
         this.host.recordDiagnosticEvent('vpn_conflict_confirm_disconnect_completed', 'cleanup');
         this.finishVpnConflictCancellation(restoreBackend);

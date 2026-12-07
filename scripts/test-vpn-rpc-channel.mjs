@@ -657,6 +657,7 @@ test('duplicate resetRpcChannels across onCreate and startStatusUpdates preserve
     '  finishDestroyedBackend() { return Promise.resolve(); }',
     '  writeTaildropSnapshot() {}',
     '  writeStatus() {}',
+    '  destroyedStatus() { return "VPN extension destroyed"; }',
     '  recordDiagnosticEvent() {}',
     extractClassMethod(vpnSource, 'ensureRpcServer'),
     extractClassMethod(vpnSource, 'resetRpcChannels'),

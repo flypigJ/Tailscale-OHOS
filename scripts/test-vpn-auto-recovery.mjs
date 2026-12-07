@@ -27,7 +27,8 @@ function loadVpnSessionController(scope) {
     'services/AuthKeyLogin',
     'services/HomeReadOnlyGateway',
     'services/NetworkSettingsGateway',
-    'services/SettingsPreferencesGateway'
+    'services/SettingsPreferencesGateway',
+    'services/VpnStopOrigin'
   ], scope);
   const gwRaw = readEtsSource('services/VpnCommandGateway')
     .replace(/^import\s+['"][^'"]+['"]\s*;?[ \t]*\r?$/gm, '')
@@ -496,6 +497,51 @@ test('manual cancellation invalidates the extension startup guard before any TUN
   e.runtimeDiagnostic = { start() {} };
   e.onCreate({ parameters: { mesharcIntentMs: token } });
   assert.equal(e.destroying, true); assert.equal(f.extensionStops, 1);
+  assert.equal(e.explicitStopRequested, true, 'rejecting a stale start is the app stopping itself');
+});
+
+function probeStatus(f, status, heartbeatMs) {
+  f.files.set('/files/vpn-probe-status.txt', `${status} | heartbeatMs=${heartbeatMs}`);
+  f.sandbox.fileIo.accessSync = path => f.files.has(path);
+  return f.sandbox.VpnSessionController.prototype.refreshVpnProbeStatus.call(f.c);
+}
+test('a VPN stopped outside the app ends the auto-reconnect intent', () => {
+  const f = controllerFixture(); f.arm(); f.now += 1000;
+  probeStatus(f, 'VPN extension destroyed | system stop', f.now);
+  assert.equal(f.policy.wanted(), false);
+  assert.equal(JSON.parse(f.files.get(f.intentFile)).desired, false);
+  assert.ok(f.events.some(event => event[0] === 'vpn_system_stop_observed'));
+});
+for (const [name, status, offset] of [
+  ['an app-initiated stop', 'VPN extension destroyed', 1000],
+  ['an outside stop of an older session', 'VPN extension destroyed | system stop', -1]
+]) test(name + ' keeps the auto-reconnect intent', () => {
+  const f = controllerFixture(); f.arm(); const heartbeat = f.now + offset; f.now += 1000;
+  probeStatus(f, status, heartbeat);
+  assert.equal(f.policy.wanted(), true);
+  assert.equal(JSON.parse(f.files.get(f.intentFile)).desired, true);
+});
+test('the app records its own stop before it stops the extension', async () => {
+  const f = controllerFixture(); const order = [];
+  f.c.vpnCommandStateMachine.currentLifecycleGeneration = () => 1;
+  f.c.vpnCommandGateway.writeCommandFile = (dir, name, text) => { order.push(['mark', dir, name, JSON.parse(text).requestedAtMs]); return true; };
+  f.c.vpnCommandGateway.stopVpnExtension = async () => { order.push(['stop']); };
+  f.c.recoverFailedVpnExtension('FAILED | VPN probe TUN | code=1');
+  await flush();
+  assert.deepEqual(order.slice(0, 2), [['mark', '/files', 'vpn-app-stop.json', f.now], ['stop']]);
+});
+test('the extension reports an outside stop only when the app did not ask for it', () => {
+  const f = fixture(); loadEtsModules(['services/VpnStopOrigin'], f.sandbox);
+  vm.runInContext(clean('class Extension {\n' + method(extensionSource, 'destroyedStatus') + '\n}') +
+    '\nglobalThis.Extension = Extension;', f.sandbox);
+  const e = new f.sandbox.Extension(); e.context = { filesDir: '/files' }; e.explicitStopRequested = false;
+  assert.equal(e.destroyedStatus(), 'VPN extension destroyed | system stop');
+  f.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: f.now - 1000 }));
+  assert.equal(e.destroyedStatus(), 'VPN extension destroyed');
+  f.now += 31000;
+  assert.equal(e.destroyedStatus(), 'VPN extension destroyed | system stop', 'an old app stop does not cover a new stop');
+  e.explicitStopRequested = true;
+  assert.equal(e.destroyedStatus(), 'VPN extension destroyed');
 });
 
 

@@ -90,7 +90,8 @@ function createControllerFixture(options = {}) {
     'services/VpnAutoRecovery',
     'services/HomeReadOnlyGateway',
     'services/NetworkSettingsGateway',
-    'services/SettingsPreferencesGateway'
+    'services/SettingsPreferencesGateway',
+    'services/VpnStopOrigin'
   ], scope);
 
   const gwRaw = readEtsSource('services/VpnCommandGateway')
