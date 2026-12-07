@@ -541,6 +541,7 @@ enum class AsyncInputOperation {
     NetworkChanged,
     PathDiagnostic,
     DnsRuntime,
+    PortForward,
     SetExitNode,
     SetNetworkSetting,
     PeerConnectivity,
@@ -576,6 +577,7 @@ WorkLane LaneForInputOperation(AsyncInputOperation operation) noexcept
         case AsyncInputOperation::NetworkChanged:
         case AsyncInputOperation::PathDiagnostic:
         case AsyncInputOperation::DnsRuntime:
+        case AsyncInputOperation::PortForward:
         case AsyncInputOperation::SetExitNode:
         case AsyncInputOperation::SetNetworkSetting:
             return WorkLane::FastControl;
@@ -701,6 +703,8 @@ void ExecuteAsyncInput(napi_env env, void* data)
                 return TSBackendPathDiagnostic(arg);
             case AsyncInputOperation::DnsRuntime:
                 return TSBackendDNSRuntime(arg);
+            case AsyncInputOperation::PortForward:
+                return TSBackendPortForward(arg);
             case AsyncInputOperation::SetExitNode:
                 return TSBackendSetExitNode(arg);
             case AsyncInputOperation::SetNetworkSetting:
@@ -730,7 +734,8 @@ void ExecuteAsyncInput(napi_env env, void* data)
         }
         return nullptr;
     }, work->result, TSFreeString);
-    if (work->operation == AsyncInputOperation::LoginWithAuthKey) {
+    if (work->operation == AsyncInputOperation::LoginWithAuthKey ||
+        work->operation == AsyncInputOperation::PortForward) {
         // Erase immediately after the Go call completes, in addition to ~AsyncInputWork().
         mesharc::ScrubString(work->input);
     }
@@ -889,6 +894,23 @@ napi_value BackendDnsRuntimeAsync(napi_env env, napi_callback_info info)
     }
     return CreateAsyncInputPromise(
         env, AsyncInputOperation::DnsRuntime, std::move(input), false, "MeshArcDnsRuntime");
+}
+
+napi_value BackendPortForwardAsync(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1) {
+        napi_throw_type_error(env, nullptr, "Invalid port forward request");
+        return nullptr;
+    }
+    std::string input;
+    if (!ReadBoundedUtf8Arg(env, args[0], kMaxJsonRequestBytes, true, input,
+            "Invalid port forward request", "Failed to read port forward request")) {
+        return nullptr;
+    }
+    return CreateAsyncInputPromise(
+        env, AsyncInputOperation::PortForward, std::move(input), false, "MeshArcPortForward");
 }
 
 napi_value BackendSunshineProbeAsync(napi_env env, napi_callback_info info)
@@ -1565,6 +1587,7 @@ static napi_value Init(napi_env env, napi_value exports)
         {"backendVpnConfigAsync", nullptr, GuardCallback<BackendVpnConfigAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendDnsConfigAsync", nullptr, GuardCallback<BackendDnsConfigAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendDnsRuntimeAsync", nullptr, GuardCallback<BackendDnsRuntimeAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"backendPortForwardAsync", nullptr, GuardCallback<BackendPortForwardAsync>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendAuthURL", nullptr, GuardCallback<BackendAuthURL>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendVpnConfig", nullptr, GuardCallback<BackendVpnConfig>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"backendExitNodes", nullptr, GuardCallback<BackendExitNodes>, nullptr, nullptr, nullptr, napi_default, nullptr},

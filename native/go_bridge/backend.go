@@ -93,6 +93,8 @@ type backendController struct {
 	osVersion              string
 	loginStarted           bool
 	loginGeneration        uint64
+	portForwardsMu         sync.Mutex
+	portForwards           *portForwardManager
 }
 
 type harmonyHostinfoMetadata struct {
@@ -444,6 +446,7 @@ func (b *backendController) stop() string {
 	cancelMeshArcDeviceSync := b.meshArcDeviceSyncStop
 	cancelMemoryTrim := b.memoryTrimStop
 	b.generation++
+	retiredGeneration := b.generation
 	b.server = nil
 	b.dnsObservation = dnsConfigObservation{}
 	b.dnsRuntime = nil
@@ -486,6 +489,7 @@ func (b *backendController) stop() string {
 	if cancelMemoryTrim != nil {
 		cancelMemoryTrim()
 	}
+	b.stopPortForwards(retiredGeneration)
 	if server != nil {
 		server.Close()
 	}
@@ -710,6 +714,7 @@ func (b *backendController) restartWithTun(
 	cancelMeshArcDeviceSync := b.meshArcDeviceSyncStop
 	cancelMemoryTrim := b.memoryTrimStop
 	b.generation++
+	retiredGeneration := b.generation
 	b.server = nil
 	b.dnsObservation = dnsConfigObservation{}
 	b.dnsRuntime = nil
@@ -744,6 +749,7 @@ func (b *backendController) restartWithTun(
 	if cancelMemoryTrim != nil {
 		cancelMemoryTrim()
 	}
+	b.stopPortForwards(retiredGeneration)
 	if oldServer != nil {
 		oldServer.Close()
 	}
@@ -3290,4 +3296,72 @@ func (b *backendController) loginWithAuthKey(value string) string {
 	// No changes to persisted identity or preferences, including on failure.
 	b.clearInteractiveLoginStart(generation)
 	return result
+}
+
+func (b *backendController) portForwardMgr() *portForwardManager {
+	b.portForwardsMu.Lock()
+	defer b.portForwardsMu.Unlock()
+	if b.portForwards == nil {
+		b.portForwards = newPortForwardManager()
+	}
+	return b.portForwards
+}
+
+// stopPortForwards closes every forward of the retired backend and refuses late syncs that still
+// hold its dialer.
+func (b *backendController) stopPortForwards(retiredGeneration uint64) {
+	b.portForwardsMu.Lock()
+	mgr := b.portForwards
+	b.portForwardsMu.Unlock()
+	if mgr != nil {
+		mgr.retire(retiredGeneration)
+	}
+}
+
+func (b *backendController) portForwardCommand(raw string) string {
+	var cmd portForwardCommand
+	if json.Unmarshal([]byte(raw), &cmd) != nil {
+		return marshalPortForwardSnapshot(portForwardSnapshot{
+			SchemaVersion: portForwardSchemaVersion,
+			State:         "error",
+			Rules:         []portForwardRuleStatus{},
+			ErrorMessage:  "invalid_command",
+		})
+	}
+	mgr := b.portForwardMgr()
+	switch strings.TrimSpace(cmd.Operation) {
+	case "stop_all":
+		return marshalPortForwardSnapshot(mgr.stopAll())
+	case "status":
+		b.mu.Lock()
+		server := b.server
+		b.mu.Unlock()
+		if server == nil {
+			snapshot := mgr.stopAll()
+			snapshot.State = "stopped"
+			return marshalPortForwardSnapshot(snapshot)
+		}
+		return marshalPortForwardSnapshot(mgr.status())
+	case "sync":
+		b.mu.Lock()
+		server, generation, stateDir := b.server, b.generation, b.stateDir
+		b.mu.Unlock()
+		if stateDir != "" {
+			mgr.setHostKeyFile(filepath.Join(stateDir, portForwardHostKeyFileName))
+		}
+		if server == nil {
+			snapshot := mgr.sync(cmd.Rules, nil)
+			snapshot.State = "stopped"
+			snapshot.ErrorMessage = "backend_not_running"
+			return marshalPortForwardSnapshot(snapshot)
+		}
+		return marshalPortForwardSnapshot(mgr.syncGeneration(cmd.Rules, server.Dial, generation))
+	default:
+		return marshalPortForwardSnapshot(portForwardSnapshot{
+			SchemaVersion: portForwardSchemaVersion,
+			State:         "error",
+			Rules:         []portForwardRuleStatus{},
+			ErrorMessage:  "invalid_operation",
+		})
+	}
 }

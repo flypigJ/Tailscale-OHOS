@@ -31,6 +31,8 @@ import { DnsRuntimeService, DnsSystemPlan } from '../services/DnsRuntimeService'
 import BuildProfile from 'BuildProfile';
 import { DnsRebuildPolicy } from '../services/DnsRebuildPolicy';
 import { VpnStopOrigin } from '../services/VpnStopOrigin';
+import { PortForwardService } from '../services/PortForwardService';
+import { PortForwardCredentialVault } from '../services/PortForwardCredentialVault';
 import { VpnExtensionRpcServer, VpnRawRpcEnvelope } from '../services/VpnExtensionRpcChannel';
 import {
   AccountSummary,
@@ -45,10 +47,17 @@ import {
   MeshArcReceiverStatus,
   PEER_CONNECTIVITY_REQUEST_FILE_NAME,
   PEER_CONNECTIVITY_RESPONSE_FILE_NAME,
+  PORT_FORWARD_REQUEST_FILE_NAME,
+  PORT_FORWARD_RESPONSE_FILE_NAME,
+  PORT_FORWARD_STATUS_FILE_NAME,
   PeerSummary,
   PersistedPeerSnapshot,
   PersistedTaildropSnapshot,
   PersistedVpnConnectConfig,
+  PortForwardRpcRequest,
+  PortForwardRule,
+  PortForwardRuntimeRule,
+  normalizePortForwardRules,
   RPC_CHANNEL_FILE_NAMES,
   SUNSHINE_PROBE_REQUEST_FILE_NAME,
   SUNSHINE_PROBE_RESPONSE_FILE_NAME,
@@ -94,6 +103,7 @@ import {
   VpnStopRequest,
   VpnStopResponse,
   emptyMeshArcReceiverStatus,
+  emptyPortForwardSnapshot,
   emptyTaildropTransfer
 } from '@tailscale/common';
 
@@ -281,6 +291,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   private taildriveTransferInFlight: boolean = false;
   private taildriveManualTransferInFlight: boolean = false;
   private taildriveControlInFlight: boolean = false;
+  private portForwardInFlight: boolean = false;
+  private portForwardReapplyPending: boolean = false;
   private backendStopInFlight: boolean = false;
   private backendRestartPromise?: Promise<string>;
   private nativeStopPromise?: Promise<string>;
@@ -1535,6 +1547,9 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.taildropIncomingTimer = -1;
     }
     this.resetRpcChannels();
+    if (typeof this.applyPersistedPortForwards === 'function') {
+      this.applyPersistedPortForwards();
+    }
     // Request handling must not wait behind the status snapshot. That snapshot
     // can spend several seconds querying targets and inbox files.
     this.taildropRequestTimer = setInterval(() => {
@@ -1563,6 +1578,9 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       this.processPeerConnectivityRequest();
       this.processSunshineProbeRequest();
       this.processMediaServiceProbeRequest();
+      if (typeof this.processPortForwardRequest === 'function') {
+        this.processPortForwardRequest();
+      }
     }, 100);
     // The regular backend snapshot can wait on file-target and inbox queries.
     // Keep receive notifications tied to the IPN-bus state so a fast transfer
@@ -2144,6 +2162,113 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
         });
     } catch (_error) {
       this.recordDiagnosticEvent('media_probe_failed', 'request_parse');
+    }
+  }
+
+  private scrubRuntimeRules(rules: PortForwardRuntimeRule[]): void {
+    for (let i = 0; i < rules.length; i++) {
+      rules[i].sshPassword = undefined;
+      rules[i].sshPrivateKey = undefined;
+      rules[i].sshPassphrase = undefined;
+    }
+  }
+
+  private async syncRulesToNative(rules: PortForwardRule[]): Promise<string> {
+    const runtimeRules: PortForwardRuntimeRule[] =
+      await PortForwardCredentialVault.hydrateRulesForRuntime(this.context.filesDir, rules);
+    const commandJson: string = JSON.stringify({ operation: 'sync', rules: runtimeRules });
+    this.scrubRuntimeRules(runtimeRules);
+    return await nativeBridge.backendPortForwardAsync(commandJson);
+  }
+
+  private applyPersistedPortForwards(): void {
+    if (this.destroying || this.backendStopInFlight || this.explicitStopRequested ||
+      typeof nativeBridge.backendPortForwardAsync !== 'function') {
+      return;
+    }
+    if (this.portForwardInFlight) {
+      // A restart can land while an older sync is pending; re-apply once it finishes.
+      this.portForwardReapplyPending = true;
+      return;
+    }
+    const rules: PortForwardRule[] = PortForwardService.loadRules(this.context.filesDir);
+    if (rules.length === 0) {
+      this.writeAtomicTextFile(`${this.context.filesDir}/${PORT_FORWARD_STATUS_FILE_NAME}`,
+        JSON.stringify(emptyPortForwardSnapshot()));
+      return;
+    }
+    this.portForwardInFlight = true;
+    this.syncRulesToNative(rules)
+      .then((result: string) => {
+        if (!this.destroying && !this.backendStopInFlight && !this.explicitStopRequested) {
+          this.writeAtomicTextFile(`${this.context.filesDir}/${PORT_FORWARD_STATUS_FILE_NAME}`, result);
+        }
+      })
+      .catch(() => {
+        this.recordDiagnosticEvent('port_forward_sync_failed', 'extension');
+      })
+      .finally(() => {
+        this.finishPortForwardCommand();
+      });
+  }
+
+  private finishPortForwardCommand(): void {
+    this.portForwardInFlight = false;
+    if (this.portForwardReapplyPending) {
+      this.portForwardReapplyPending = false;
+      this.applyPersistedPortForwards();
+    }
+  }
+
+  private processPortForwardRequest(): void {
+    if (this.portForwardInFlight || typeof nativeBridge.backendPortForwardAsync !== 'function') {
+      return;
+    }
+    const rpcServer: VpnExtensionRpcServer = this.ensureRpcServer();
+    const envelope: VpnRawRpcEnvelope | undefined = rpcServer.peekRawRequest(
+      this.context.filesDir, PORT_FORWARD_REQUEST_FILE_NAME);
+    if (envelope === undefined || envelope.parseError === true) {
+      return;
+    }
+    try {
+      const request: PortForwardRpcRequest = JSON.parse(envelope.rawText) as PortForwardRpcRequest;
+      if (envelope.requestId <= 0 || request.requestId <= 0) {
+        return;
+      }
+      if (request.operation !== 'sync' && request.operation !== 'status' && request.operation !== 'stop_all') {
+        // Answer at once so the UI does not wait for its timeout.
+        rpcServer.writeResponse(this.context.filesDir, PORT_FORWARD_RESPONSE_FILE_NAME, request.requestId,
+          '{"schemaVersion":1,"state":"error","rules":[],"errorMessage":"invalid_operation"}');
+        return;
+      }
+      this.portForwardInFlight = true;
+      let commandPromise: Promise<string>;
+      if (request.operation === 'sync') {
+        const cleanRules: PortForwardRule[] = Array.isArray(request.rules) ?
+          normalizePortForwardRules(request.rules as Object[]) : [];
+        commandPromise = this.syncRulesToNative(cleanRules);
+      } else {
+        commandPromise = nativeBridge.backendPortForwardAsync(JSON.stringify({ operation: request.operation }));
+      }
+      commandPromise
+        .then((result: string) => {
+          if (!this.destroying && !this.backendStopInFlight && !this.explicitStopRequested) {
+            this.writeAtomicTextFile(`${this.context.filesDir}/${PORT_FORWARD_STATUS_FILE_NAME}`, result);
+          }
+          rpcServer.writeResponse(this.context.filesDir, PORT_FORWARD_RESPONSE_FILE_NAME,
+            request.requestId, result);
+        })
+        .catch(() => {
+          rpcServer.writeResponse(this.context.filesDir, PORT_FORWARD_RESPONSE_FILE_NAME,
+            request.requestId,
+            '{"schemaVersion":1,"state":"error","rules":[],"errorMessage":"extension_error"}');
+          this.recordDiagnosticEvent('port_forward_rpc_failed', 'extension');
+        })
+        .finally(() => {
+          this.finishPortForwardCommand();
+        });
+    } catch (_error) {
+      this.recordDiagnosticEvent('port_forward_rpc_failed', 'request_parse');
     }
   }
 
@@ -2968,6 +3093,10 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       state: 'disconnected', reason: '', targets: [], incomingFiles: [], waitingFiles: [], inboxReason: '',
       transfer: finalTransfer
     });
+    if (this.context !== undefined && typeof this.writeAtomicTextFile === 'function') {
+      this.writeAtomicTextFile(`${this.context.filesDir}/${PORT_FORWARD_STATUS_FILE_NAME}`,
+        JSON.stringify(emptyPortForwardSnapshot()));
+    }
     this.writeStatus(this.destroyedStatus());
     hilog.info(DOMAIN, TAG, 'VPN extension destroyed');
   }

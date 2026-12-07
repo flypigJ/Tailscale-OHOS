@@ -26,6 +26,11 @@ export {
   MEDIA_SERVICE_PROBE_RESPONSE_FILE_NAME,
   PEER_CONNECTIVITY_REQUEST_FILE_NAME,
   PEER_CONNECTIVITY_RESPONSE_FILE_NAME,
+  PORT_FORWARD_REQUEST_FILE_NAME,
+  PORT_FORWARD_RESPONSE_FILE_NAME,
+  PORT_FORWARD_RULES_FILE_NAME,
+  PORT_FORWARD_STATUS_FILE_NAME,
+  PORT_FORWARD_SECRETS_FILE_NAME,
   RPC_CHANNEL_FILE_NAMES,
   SUNSHINE_PROBE_REQUEST_FILE_NAME,
   SUNSHINE_PROBE_RESPONSE_FILE_NAME,
@@ -109,6 +114,32 @@ export {
   resolveFileIconKey,
   resolveFileIconTone
 } from './contracts/FileKindCatalog';
+
+export {
+  PORT_FORWARD_DEFAULT_SSH_PORT,
+  PORT_FORWARD_MAX_PORT,
+  PORT_FORWARD_MAX_RULES,
+  PORT_FORWARD_MIN_LOCAL_PORT,
+  PortForwardBindAddr,
+  PortForwardProtocol,
+  PortForwardRpcRequest,
+  PortForwardMode,
+  PortForwardSshAuthType,
+  PortForwardSshSecret,
+  PortForwardRule,
+  PortForwardRuntimeRule,
+  resolvePortForwardMode,
+  stripPortForwardRuntimeSecrets,
+  PortForwardRuleState,
+  PortForwardRuleStatus,
+  PortForwardSnapshot,
+  PortForwardValidationError,
+  emptyPortForwardSnapshot,
+  isValidPortForwardTargetHost,
+  normalizePortForwardRules,
+  parsePortForwardSnapshot,
+  validatePortForwardRule
+} from './contracts/PortForwardContracts';
 
 export {
   AccountDiagnosticsRequestGuard,

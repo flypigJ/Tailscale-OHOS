@@ -433,3 +433,13 @@ func TSBackendPathDiagnostic(command *C.char) *C.char {
 		return harmonyBackend.pathDiagnostic(C.GoString(command))
 	}))
 }
+
+//export TSBackendPortForward
+func TSBackendPortForward(command *C.char) *C.char {
+	return C.CString(guardExportString("TSBackendPortForward", fallbackPortForwardJSON, func() string {
+		if command == nil {
+			return `{"schemaVersion":1,"state":"error","rules":[],"errorMessage":"empty_input"}`
+		}
+		return harmonyBackend.portForwardCommand(C.GoString(command))
+	}))
+}

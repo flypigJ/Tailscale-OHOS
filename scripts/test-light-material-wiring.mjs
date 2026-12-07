@@ -9,6 +9,7 @@ const sources = {
   NativeSettingsNavigation: read('NativeSettingsNavigation.ets'),
   TaildriveBrowser: read('TaildriveBrowser.ets'),
   BackgroundRunningSettings: read('BackgroundRunningSettings.ets'),
+  PortForwardSettings: read('PortForwardSettings.ets'),
   CompactConnectedHomeHeader: read('CompactConnectedHomeHeader.ets'),
   DeviceDetailSheet: read('DeviceDetailSheet.ets'),
   ConnectionDetailsSheet: read('ConnectionDetailsSheet.ets'),
@@ -152,17 +153,25 @@ test('nested Toggle and Select controls attach native material', () => {
   assert.equal(compactSelects.length, 1);
   assert.match(compactSelects[0].modifiers, /\.systemMaterial\(LightAppearance\.control\(this\.glowLevel\)\)/);
   assert.match(compactSelects[0].modifiers, /\.menuSystemMaterial\(LightAppearance\.menu\(this\.glowLevel\)\)/);
+  const pfToggles = components(sources.PortForwardSettings, 'Toggle');
+  assert.equal(pfToggles.length, 2);
+  for (const toggle of pfToggles) {
+    assert.match(toggle.modifiers, /\.systemMaterial\(LightAppearance\.control\(this\.glowLevel\)\)/);
+  }
+  for (const button of components(sources.PortForwardSettings, 'Button')) {
+    assert.doesNotMatch(button.modifiers, /\.systemMaterial\(/);
+  }
 });
 
-test('all 8 settings detail sub-pages wire settingsDetailTitleBar with HDS material and GRADIENT_BLUR', () => {
+test('all 9 settings detail sub-pages wire settingsDetailTitleBar with HDS material and GRADIENT_BLUR', () => {
   const helper = method(sources.BridgeStatus, 'settingsDetailTitleBar');
   assert.match(helper, /scrollEffectType:\s*ScrollEffectType\.GRADIENT_BLUR/);
   assert.match(helper, /materialType:\s*this\.glowMaterialType\(\)/);
   assert.match(helper, /materialLevel:\s*this\.glowMaterialLevel\(\)/);
   assert.match(helper, /blurStrategy:\s*LightAppearance\.blurStrategy\(this\.glowLevel\)/);
   const pageMap = method(sources.BridgeStatus, 'SettingsDetailPageMap');
-  assert.equal((pageMap.match(/\.titleBar\(this\.settingsDetailTitleBar\(/g) || []).length, 8);
-  assert.equal((pageMap.match(/\.onShown\(/g) || []).length, 8);
+  assert.equal((pageMap.match(/\.titleBar\(this\.settingsDetailTitleBar\(/g) || []).length, 9);
+  assert.equal((pageMap.match(/\.onShown\(/g) || []).length, 9);
 });
 
 test('all 12 bindSheet hosts wire LightAppearance.sheet without obscuring SheetOptions.backgroundColor', () => {

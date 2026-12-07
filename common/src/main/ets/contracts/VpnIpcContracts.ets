@@ -40,6 +40,12 @@ export const TAILDRIVE_MANUAL_TRANSFER_RESPONSE_FILE_NAME: string = 'taildrive-m
 export const TAILDRIVE_CONTROL_REQUEST_FILE_NAME: string = 'taildrive-control-request.json';
 export const TAILDRIVE_CONTROL_RESPONSE_FILE_NAME: string = 'taildrive-control-response.json';
 
+export const PORT_FORWARD_REQUEST_FILE_NAME: string = 'port-forward-request.json';
+export const PORT_FORWARD_RESPONSE_FILE_NAME: string = 'port-forward-response.json';
+export const PORT_FORWARD_RULES_FILE_NAME: string = 'port-forwarding-rules-v1.json';
+export const PORT_FORWARD_STATUS_FILE_NAME: string = 'port-forward-status.json';
+export const PORT_FORWARD_SECRETS_FILE_NAME: string = 'port-forwarding-secrets-v1.json';
+
 export const RPC_CHANNEL_FILE_NAMES: string[] = [
   PEER_CONNECTIVITY_REQUEST_FILE_NAME,
   PEER_CONNECTIVITY_RESPONSE_FILE_NAME,
@@ -54,7 +60,9 @@ export const RPC_CHANNEL_FILE_NAMES: string[] = [
   TAILDRIVE_MANUAL_TRANSFER_REQUEST_FILE_NAME,
   TAILDRIVE_MANUAL_TRANSFER_RESPONSE_FILE_NAME,
   TAILDRIVE_CONTROL_REQUEST_FILE_NAME,
-  TAILDRIVE_CONTROL_RESPONSE_FILE_NAME
+  TAILDRIVE_CONTROL_RESPONSE_FILE_NAME,
+  PORT_FORWARD_REQUEST_FILE_NAME,
+  PORT_FORWARD_RESPONSE_FILE_NAME
 ];
 
 export interface VpnStopRequest {

@@ -65,6 +65,7 @@ var (
 	fallbackTaildriveTransferFailedJSON = marshalTaildriveTransfer(taildriveTransferSnapshot{State: "failed", Reason: "internal_panic"})
 	fallbackTaildriveTransferIdleJSON   = marshalTaildriveTransfer(taildriveTransferSnapshot{State: "idle"})
 	fallbackTaildriveCancelJSON         = marshalTaildriveTransfer(taildriveTransferSnapshot{State: "cancelled", Reason: "cancelled"})
+	fallbackPortForwardJSON             = marshalPortForwardSnapshot(portForwardSnapshot{SchemaVersion: portForwardSchemaVersion, State: "error", Rules: []portForwardRuleStatus{}, ErrorMessage: "internal_panic"})
 )
 
 // guardExportString runs a Cgo string export body behind a panic recovery boundary.
@@ -260,5 +261,6 @@ func exportJSONFallbacks() map[string]string {
 		"TSBackendTaildriveTransferSnapshot": fallbackTaildriveTransferIdleJSON,
 		"TSBackendTaildriveCancel":           fallbackTaildriveCancelJSON,
 		"TSBackendPathDiagnostic":            fallbackPathDiagnosticJSON,
+		"TSBackendPortForward":               fallbackPortForwardJSON,
 	}
 }

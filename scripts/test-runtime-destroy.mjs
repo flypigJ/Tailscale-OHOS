@@ -16,6 +16,7 @@ function fixture() {
   const box={Date:{now:()=>1000},clearInterval(){},hilog:{info(){}},DOMAIN:0,TAG:''};
   box.fileIo={statSync(){throw Error('missing');}};
   loadEtsModules('@tailscale/common/contracts/VpnIpcContracts', box);
+  loadEtsModules('@tailscale/common/contracts/PortForwardContracts', box);
   loadEtsModules(['services/VpnStopOrigin'], box);
   vm.runInContext(javascript,box);
   const e=new box.Extension();

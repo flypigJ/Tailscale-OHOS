@@ -23,6 +23,7 @@ export const backendVpnConfigAsync: () => Promise<string>;
 // Private DNS policy snapshot for the VPN Extension; never log or persist it.
 export const backendDnsConfigAsync: () => Promise<string>;
 export const backendDnsRuntimeAsync: (command: string) => Promise<string>;
+export const backendPortForwardAsync: (command: string) => Promise<string>;
 export const backendAuthURL: () => string;
 export const backendVpnConfig: () => string;
 export const backendExitNodes: () => string;

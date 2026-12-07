@@ -58,7 +58,7 @@ try{
   $metadata=(& $go version -m $library)-join "`n"
   if($LASTEXITCODE -ne 0 -or $metadata -notmatch ': go1\.27\.3' -or $metadata -notmatch 'tailscale.com\s+v1\.104\.5' -or $metadata -notmatch 'GOOS=openharmony' -or $metadata -notmatch 'GOARCH=arm64' -or $metadata -match '\bts_omit_tailnetlock\b'){throw 'Engine metadata mismatch'}
   $receipt.productionAbiExports=Assert-EngineCAbi (Get-EngineSourceHeader $bridge) (Get-Content -Raw $header)
-  if($receipt.productionAbiExports -ne 45){throw 'Unexpected production ABI (K0 41 + D1 query + D2 DNS runtime + live peer snapshot + memory trim)'}
+  if($receipt.productionAbiExports -ne 46){throw 'Unexpected production ABI (K0 41 + D1 query + D2 DNS runtime + live peer snapshot + memory trim + port forward)'}
   foreach($file in $sourceFiles){if((Get-FileHash -LiteralPath (Join-Path $projectRoot $file.path)).Hash -cne $file.sha256){throw 'Bridge changed during build'}}
   $after=((& node (Join-Path $PSScriptRoot 'verify-engine-inputs.cjs'))-join "`n")|ConvertFrom-Json
   if($LASTEXITCODE -ne 0 -or $after.lockSha256 -cne $inputs.lockSha256){throw 'Engine inputs changed during build'}

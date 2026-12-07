@@ -1,4 +1,6 @@
 import { BackgroundRunningSettings } from './BackgroundRunningSettings';
+import { PortForwardSettings } from './PortForwardSettings';
+import { PortForwardService } from '../services/PortForwardService';
 import { FeedbackEmailGateway } from '../services/FeedbackEmailGateway';
 import { FeedbackEmailTemplate } from '../services/FeedbackEmailTemplate';
 import { AccountProfiles, AccountProfile, ServerAccountProfiles } from '../services/AccountProfiles';
@@ -152,6 +154,7 @@ import {
   MeshArcReceiverStatus,
   NetworkSettings,
   PeerSummary,
+  PortForwardRule,
   TAILDROP_HISTORY_MEDIA_DIR_NAME,
   TAILDROP_INBOX_DIR_NAME,
   TaildropSnapshot,
@@ -418,6 +421,7 @@ export struct BridgeStatus {
   @State nativeSettingsPage: string = 'background';
   @State settingsDetailActive: boolean = false;
   @State activeSettingsDetailPage: string = '';
+  @State portForwardEnabledCount: number = 0;
   @State hoveredSettingsRowId: string = '';
   @State hoveredLocalDevice: boolean = false;
   @State hoveredTransferKey: string = '';
@@ -497,6 +501,7 @@ export struct BridgeStatus {
   private settingsScroller: Scroller = new Scroller();
   private settingsAccountDetailScroller: Scroller = new Scroller();
   private settingsNetworkDetailScroller: Scroller = new Scroller();
+  private settingsPortForwardDetailScroller: Scroller = new Scroller();
   private settingsBackgroundRunningDetailScroller: Scroller = new Scroller();
   private settingsAppearanceDetailScroller: Scroller = new Scroller();
   private settingsStorageDetailScroller: Scroller = new Scroller();
@@ -1094,6 +1099,8 @@ export struct BridgeStatus {
     this.loadNavigationPreferences(context);
     this.loadAnimationPreferences(context);
     this.loadFileTransferPreference(context);
+    this.portForwardEnabledCount = PortForwardService.loadRules(context.filesDir)
+      .filter((rule: PortForwardRule) => rule.enabled).length;
     this.refreshCacheSize();
     this.resetDiagnosticsMode();
     this.scheduleLifecycleTask(() => DiagnosticReportService.cleanupCache(context.cacheDir), 0);
@@ -10444,6 +10451,13 @@ export struct BridgeStatus {
             pageName: 'network',
             action: () => this.openSettingsDetail('network') })
           Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
+          this.SettingsCategoryRow({ icon: $r('sys.symbol.link'),
+            title: $r('app.string.port_forward_title'),
+            summary: this.portForwardSummaryLabel(),
+            rowId: 'settings-port-forward-entry',
+            pageName: 'port-forwarding',
+            action: () => this.openSettingsDetail('port-forwarding') })
+          Divider().color($r('sys.color.comp_divider')).margin({ left: 66, right: 16 })
           this.SettingsCategoryRow({ icon: $r('sys.symbol.clock'),
             title: $r('app.string.background_running_title'),
             summary: $r('app.string.background_running_summary'),
@@ -10575,6 +10589,30 @@ export struct BridgeStatus {
     .edgeEffect(EdgeEffect.Spring)
     .scrollBar(BarState.Auto)
     .align(Alignment.Top)
+  }
+
+  private portForwardSummaryLabel(): ResourceStr {
+    return this.portForwardEnabledCount > 0 ?
+      $r('app.string.port_forward_summary_count', this.portForwardEnabledCount) :
+      $r('app.string.port_forward_summary_none');
+  }
+
+  @Builder
+  private SettingsPortForwardDetailContent() {
+    PortForwardSettings({
+      contentScroller: this.settingsPortForwardDetailScroller,
+      contentMargin: this.contentMargin(),
+      bottomInset: this.pageBottomInset(),
+      glowLevel: this.glowLevel,
+      canvasBackground: this.settingsDetailCanvasBackground(),
+      groupBackground: this.groupBackground(),
+      vpnConnected: this.isConnected(),
+      peers: this.peers,
+      onCopyAddress: (address: string) => this.copyDeviceValue(address, $r('app.string.port_forward_address_copied')),
+      onRuleCountChanged: (enabledCount: number) => {
+        this.portForwardEnabledCount = enabledCount;
+      }
+    })
   }
 
   @Builder
@@ -10761,6 +10799,23 @@ export struct BridgeStatus {
         .onWillDisappear(() => {
           this.settingsDetailActive = false;
           if (this.activeSettingsDetailPage === 'network') {
+            this.activeSettingsDetailPage = '';
+          }
+        })
+    } else if (name === 'port-forwarding') {
+      HdsNavDestination() { this.SettingsPortForwardDetailContent() }
+        .titleMode(HdsNavDestinationTitleMode.MINI)
+        .bindToScrollable([this.settingsPortForwardDetailScroller])
+        .titleBar(this.settingsDetailTitleBar($r('app.string.port_forward_title')))
+        .hideBackButton(false)
+        .backgroundColor(this.settingsDetailCanvasBackground())
+        .onShown(() => {
+          this.settingsDetailActive = true;
+          this.activeSettingsDetailPage = 'port-forwarding';
+        })
+        .onWillDisappear(() => {
+          this.settingsDetailActive = false;
+          if (this.activeSettingsDetailPage === 'port-forwarding') {
             this.activeSettingsDetailPage = '';
           }
         })

@@ -214,8 +214,8 @@ func TestManagedControllersRecoverAndResetRunningGates(t *testing.T) {
 
 func TestAllExportJSONFallbacksMatchSchemas(t *testing.T) {
 	fallbacks := exportJSONFallbacks()
-	if len(fallbacks) != 24 {
-		t.Fatalf("exportJSONFallbacks() count = %d, want 24 JSON exports", len(fallbacks))
+	if len(fallbacks) != 25 {
+		t.Fatalf("exportJSONFallbacks() count = %d, want 25 JSON exports", len(fallbacks))
 	}
 	for name, payload := range fallbacks {
 		if !json.Valid([]byte(payload)) {
@@ -253,6 +253,11 @@ func TestAllExportJSONFallbacksMatchSchemas(t *testing.T) {
 	if err := json.Unmarshal([]byte(fallbackPathDiagnosticJSON), &diagEnvelope); err != nil || diagEnvelope.Schema != 1 || diagEnvelope.Result != "internal_panic" {
 		t.Fatalf("unexpected fallbackPathDiagnosticJSON: %#v, err=%v", diagEnvelope, err)
 	}
+
+	var pfSnap portForwardSnapshot
+	if err := json.Unmarshal([]byte(fallbackPortForwardJSON), &pfSnap); err != nil || pfSnap.SchemaVersion != 1 || pfSnap.State != "error" || pfSnap.Rules == nil {
+		t.Fatalf("unexpected fallbackPortForwardJSON: %#v, err=%v", pfSnap, err)
+	}
 }
 
 func TestASTAll44ExportsGuardedAndZeroRuntimeDebugImports(t *testing.T) {
@@ -280,8 +285,8 @@ func TestASTAll44ExportsGuardedAndZeroRuntimeDebugImports(t *testing.T) {
 		}
 	}
 
-	if len(exportedFuncs) != 45 {
-		t.Fatalf("found %d //export functions in main.go, want 45", len(exportedFuncs))
+	if len(exportedFuncs) != 46 {
+		t.Fatalf("found %d //export functions in main.go, want 46", len(exportedFuncs))
 	}
 
 	for name, fn := range exportedFuncs {
