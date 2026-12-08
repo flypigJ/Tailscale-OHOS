@@ -977,7 +977,7 @@ test('PortForwardSettings toggleRule rejects enabling a conflicting port, and pa
     '  vpnConnected = false;',
     '  saveErrorVisible = false;',
     '  toggleValidationError = "";',
-    '  toggleSnapRevision = 0;',
+    '  toggleSnapRevisions = new Map();',
     '  savedSecretIds = [];',
     '  activeComponent = true;',
     '  statusSnapshot = emptyPortForwardSnapshot();',
@@ -997,23 +997,36 @@ test('PortForwardSettings toggleRule rejects enabling a conflicting port, and pa
   const harness = new sandbox.SettingsHarness();
   harness.rules = [...sandbox.PortForwardService.loadRules('/files'), ruleBadHost];
   const keyBeforeConflict = harness.ruleForEachKey(harness.rules.find(r => r.id === 'a'));
+  const keyUnrelatedBefore = harness.ruleForEachKey(harness.rules.find(r => r.id === 'b'));
   harness.toggleRule('a', true);
   const keyAfterConflict = harness.ruleForEachKey(harness.rules.find(r => r.id === 'a'));
+  const keyUnrelatedAfter = harness.ruleForEachKey(harness.rules.find(r => r.id === 'b'));
   assert.equal(harness.rules.find(r => r.id === 'a').enabled, false, 'conflicting rule stays disabled');
   assert.notEqual(keyAfterConflict, keyBeforeConflict, 'rejected toggle must advance ForEach key so Toggle snaps back to false');
+  assert.equal(keyUnrelatedAfter, keyUnrelatedBefore, 'unrelated rule cards must keep their ForEach key without remounting');
   assert.equal(harness.bannerErrorResource(), 'app.string.port_forward_error_port_conflict');
 
   const keyBeforeBadHost = harness.ruleForEachKey(harness.rules.find(r => r.id === 'bad'));
   harness.toggleRule('bad', true);
   const keyAfterBadHost = harness.ruleForEachKey(harness.rules.find(r => r.id === 'bad'));
   assert.equal(harness.rules.find(r => r.id === 'bad').enabled, false);
-  assert.notEqual(keyAfterBadHost, keyBeforeBadHost, 'second rejected toggle advances ForEach key again');
+  assert.notEqual(keyAfterBadHost, keyBeforeBadHost, 'second rejected toggle advances its own ForEach key');
+  assert.equal(harness.ruleForEachKey(harness.rules.find(r => r.id === 'a')), keyAfterConflict,
+    'previously rejected rule card keeps its existing ForEach key when another rule is rejected');
   assert.equal(harness.bannerErrorResource(), 'app.string.port_forward_error_invalid_target_host',
     'non-conflict validation error must surface its specific resource instead of port_conflict');
 
+  // A subsequent save failure must not remain masked behind an earlier toggleValidationError.
   harness.rules = sandbox.PortForwardService.loadRules('/files');
+  const origSaveRules = sandbox.PortForwardService.saveRules;
+  sandbox.PortForwardService.saveRules = () => false;
   harness.toggleRule('b', false);
-  assert.equal(harness.bannerErrorResource(), undefined, 'successful rule commit clears toggle validation error');
+  assert.equal(harness.bannerErrorResource(), 'app.string.port_forward_error_save_failed',
+    'save failure must replace stale toggle validation error');
+  sandbox.PortForwardService.saveRules = origSaveRules;
+
+  harness.toggleRule('b', false);
+  assert.equal(harness.bannerErrorResource(), undefined, 'successful rule commit clears error banner');
 
   // 3. Updating only the passphrase of an existing saved SSH key rule preserves the key and updates the passphrase.
   const sshRule = {

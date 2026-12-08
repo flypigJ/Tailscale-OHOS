@@ -463,4 +463,134 @@ func TestPortForwardHalfClosedTCPStreamRefreshesIdleDeadlineDuringActiveTransfer
 	}
 }
 
+func TestPortForwardSSHHalfClosedStreamRefreshesIdleDeadlineAndReapsStuckChannel(t *testing.T) {
+	prevIdle := portForwardHalfCloseIdleTimeout
+	portForwardHalfCloseIdleTimeout = 120 * time.Millisecond
+	defer func() {
+		portForwardHalfCloseIdleTimeout = prevIdle
+	}()
+
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	defer upstreamLn.Close()
+
+	var connIndex atomic.Int32
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			c, acceptErr := upstreamLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			idx := connIndex.Add(1)
+			go func(conn net.Conn, which int32) {
+				defer conn.Close()
+				req, readErr := io.ReadAll(conn)
+				if readErr != nil || string(req) != "GET" {
+					return
+				}
+				if which == 1 {
+					for i := 0; i < 8; i++ {
+						time.Sleep(40 * time.Millisecond)
+						if _, wErr := conn.Write([]byte("sshchunk;")); wErr != nil {
+							return
+						}
+					}
+					return
+				}
+				if which == 2 {
+					_, _ = conn.Write([]byte("sshhead;"))
+					// Stall silent after client half-close until test teardown; SSH channel read deadline must reap it.
+					select {
+					case <-done:
+					case <-time.After(1500 * time.Millisecond):
+					}
+					return
+				}
+				_, _ = conn.Write([]byte("after-reap"))
+			}(c, idx)
+		}
+	}()
+
+	sshSrv := startTestSSHServer(t, sshAuthPassword, "alice", "pw", nil)
+	defer sshSrv.closeFn()
+	sshHost, sshPortText, err := net.SplitHostPort(sshSrv.addr)
+	if err != nil {
+		t.Fatalf("split ssh addr: %v", err)
+	}
+	sshPort, _ := strconv.Atoi(sshPortText)
+	upstreamPort := upstreamLn.Addr().(*net.TCPAddr).Port
+	localPort := reserveFreeTCPPort(t)
+
+	mgr := newPortForwardManager()
+	defer mgr.stopAll()
+	snap := mgr.sync([]portForwardRule{{
+		ID: "ssh-half-close", Mode: portForwardModeSSH, Protocol: "tcp", BindAddr: "127.0.0.1",
+		LocalPort: localPort, TargetHost: "127.0.0.1", TargetPort: upstreamPort, Enabled: true,
+		SshHost: sshHost, SshPort: sshPort, SshUser: "alice", SshAuthType: sshAuthPassword, SshPassword: "pw",
+	}}, directDial)
+	if snap.Rules[0].State != "listening" {
+		t.Fatalf("ssh listener not ready: %+v", snap)
+	}
+
+	// 1. Active SSH stream after client half-close runs 320ms (> 120ms idle timeout) without truncation.
+	c1, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial 1: %v", err)
+	}
+	defer c1.Close()
+	_, _ = c1.Write([]byte("GET"))
+	_ = c1.(*net.TCPConn).CloseWrite()
+	_ = c1.SetReadDeadline(time.Now().Add(3 * time.Second))
+	got1, err := io.ReadAll(c1)
+	if err != nil {
+		t.Fatalf("read active ssh half-closed stream: %v", err)
+	}
+	want1 := strings.Repeat("sshchunk;", 8)
+	if string(got1) != want1 {
+		t.Fatalf("ssh active half-closed stream = %q, want %q", string(got1), want1)
+	}
+
+	// 2. Stuck half-closed SSH channel is reaped around ~120ms idle timeout (not left hanging for 1500ms),
+	//    activeConnections returns to 0, and the shared SSH client continues serving new channels.
+	c2, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial 2: %v", err)
+	}
+	defer c2.Close()
+	_, _ = c2.Write([]byte("GET"))
+	_ = c2.(*net.TCPConn).CloseWrite()
+	startIdle := time.Now()
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got2, _ := io.ReadAll(c2)
+	elapsed := time.Since(startIdle)
+	if string(got2) != "sshhead;" {
+		t.Fatalf("stuck ssh half-closed payload = %q, want %q", string(got2), "sshhead;")
+	}
+	if elapsed >= 700*time.Millisecond {
+		t.Fatalf("stuck ssh half-closed channel took %v (SSH channel ignored SetReadDeadline!)", elapsed)
+	}
+	waitForRuleStatus(t, mgr, "ssh-half-close", func(st portForwardRuleStatus) bool {
+		return st.ActiveConnections == 0
+	})
+
+	// 3. Subsequent connection reuses the healthy SSH tunnel cleanly.
+	c3, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial 3: %v", err)
+	}
+	defer c3.Close()
+	_, _ = c3.Write([]byte("GET"))
+	_ = c3.(*net.TCPConn).CloseWrite()
+	_ = c3.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got3, err := io.ReadAll(c3)
+	if err != nil || string(got3) != "after-reap" {
+		t.Fatalf("post-reap ssh connection = %q, err=%v", string(got3), err)
+	}
+}
+
+
 

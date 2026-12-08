@@ -808,7 +808,7 @@ export struct PortForwardSettings {
   @State private busy: boolean = false;
   @State private saveErrorVisible: boolean = false;
   @State private toggleValidationError: PortForwardValidationError = '';
-  @State private toggleSnapRevision: number = 0;
+  private readonly toggleSnapRevisions: Map<string, number> = new Map<string, number>();
   private statusTimer: number = -1;
   private ruleDialogController?: CustomDialogController;
   private activeComponent: boolean = false;
@@ -983,10 +983,12 @@ export struct PortForwardSettings {
   private commitRules(nextRules: PortForwardRule[]): boolean {
     const filesDir: string = this.filesDir();
     if (filesDir.length === 0) {
+      this.toggleValidationError = '';
       this.saveErrorVisible = true;
       return false;
     }
     if (!PortForwardService.saveRules(filesDir, nextRules)) {
+      this.toggleValidationError = '';
       this.saveErrorVisible = true;
       return false;
     }
@@ -1014,7 +1016,8 @@ export struct PortForwardSettings {
   }
 
   private ruleForEachKey(rule: PortForwardRule): string {
-    return `${rule.id}:${rule.name}:${resolvePortForwardMode(rule.mode)}:${rule.enabled}:${rule.protocol}:${rule.bindAddr}:${rule.localPort}:${rule.targetHost}:${rule.targetPort}:${rule.sshHost ?? ''}:${rule.sshPort ?? 0}:${rule.sshUser ?? ''}:${rule.sshAuthType ?? ''}:${this.toggleSnapRevision}`;
+    const snapRevision: number = this.toggleSnapRevisions.get(rule.id) ?? 0;
+    return `${rule.id}:${rule.name}:${resolvePortForwardMode(rule.mode)}:${rule.enabled}:${rule.protocol}:${rule.bindAddr}:${rule.localPort}:${rule.targetHost}:${rule.targetPort}:${rule.sshHost ?? ''}:${rule.sshPort ?? 0}:${rule.sshUser ?? ''}:${rule.sshAuthType ?? ''}:${snapRevision}`;
   }
 
   private toggleRule(ruleId: string, enabled: boolean): void {
@@ -1031,9 +1034,10 @@ export struct PortForwardSettings {
     const validationError: PortForwardValidationError = enabled ?
       validatePortForwardRule(updated, this.rules) : '';
     if (validationError !== '') {
+      this.saveErrorVisible = false;
       this.toggleValidationError = validationError;
-      this.toggleSnapRevision++;
-      // Advance toggleSnapRevision so ForEach remounts RuleCard and snaps Toggle back to false.
+      this.toggleSnapRevisions.set(ruleId, (this.toggleSnapRevisions.get(ruleId) ?? 0) + 1);
+      // Advance only this rule's ForEach key so its Toggle snaps back to false without rebuilding sibling cards.
       this.rules = this.rules.slice();
       return;
     }
@@ -1077,6 +1081,7 @@ export struct PortForwardSettings {
     const filesDir: string = this.filesDir();
     if (filesDir.length === 0) {
       if (this.activeComponent) {
+        this.toggleValidationError = '';
         this.saveErrorVisible = true;
       }
       return;
@@ -1104,6 +1109,7 @@ export struct PortForwardSettings {
       }
     } catch (_err) {
       if (this.activeComponent) {
+        this.toggleValidationError = '';
         this.saveErrorVisible = true;
         this.busy = false;
       }
@@ -1163,6 +1169,7 @@ export struct PortForwardSettings {
   private deleteRuleAndSecret(ruleId: string): void {
     const filesDir: string = this.filesDir();
     const next: PortForwardRule[] = this.rules.filter((item: PortForwardRule) => item.id !== ruleId);
+    this.toggleSnapRevisions.delete(ruleId);
     if (filesDir.length > 0) {
       void PortForwardCredentialVault.deleteSecret(filesDir, ruleId)
         .then(() => {

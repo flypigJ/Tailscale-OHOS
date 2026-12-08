@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -375,6 +376,9 @@ func (d *sshTunnelDialer) dialThroughClient(
 		ch <- dialOutcome{err: errors.New("ssh channel dial panic")}
 	}, func() {
 		conn, err := client.Dial(network, targetAddr)
+		if err == nil && conn != nil {
+			conn = wrapSSHChannelConn(conn)
+		}
 		ch <- dialOutcome{conn: conn, err: err}
 	})
 
@@ -390,6 +394,100 @@ func (d *sshTunnelDialer) dialThroughClient(
 		})
 		return nil, ctx.Err()
 	}
+}
+
+// sshDeadlineConn equips an x/crypto/ssh forwarded channel net.Conn (whose native SetReadDeadline
+// is unsupported) with timer-backed read deadlines while preserving half-close (CloseWrite) and
+// keeping deadline cancellation isolated to the individual channel rather than the shared client.
+type sshDeadlineConn struct {
+	net.Conn
+	mu       sync.Mutex
+	timer    *time.Timer
+	timedOut atomic.Bool
+	closed   bool
+}
+
+func wrapSSHChannelConn(conn net.Conn) net.Conn {
+	if conn == nil {
+		return nil
+	}
+	return &sshDeadlineConn{Conn: conn}
+}
+
+func (c *sshDeadlineConn) CloseWrite() error {
+	type halfCloser interface {
+		CloseWrite() error
+	}
+	if hc, ok := c.Conn.(halfCloser); ok {
+		return hc.CloseWrite()
+	}
+	return nil
+}
+
+func (c *sshDeadlineConn) SetReadDeadline(t time.Time) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return net.ErrClosed
+	}
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	if t.IsZero() {
+		c.mu.Unlock()
+		return nil
+	}
+	d := time.Until(t)
+	if d <= 0 {
+		c.closed = true
+		c.timedOut.Store(true)
+		c.mu.Unlock()
+		_ = c.Conn.Close()
+		return nil
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(d, func() {
+		c.mu.Lock()
+		if c.closed || c.timer != timer {
+			c.mu.Unlock()
+			return
+		}
+		c.closed = true
+		c.timer = nil
+		c.timedOut.Store(true)
+		c.mu.Unlock()
+		_ = c.Conn.Close()
+	})
+	c.timer = timer
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *sshDeadlineConn) SetDeadline(t time.Time) error {
+	return c.SetReadDeadline(t)
+}
+
+func (c *sshDeadlineConn) Read(b []byte) (int, error) {
+	if c.timedOut.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+	n, err := c.Conn.Read(b)
+	if err != nil && c.timedOut.Load() {
+		return n, os.ErrDeadlineExceeded
+	}
+	return n, err
+}
+
+func (c *sshDeadlineConn) Close() error {
+	c.mu.Lock()
+	c.closed = true
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.mu.Unlock()
+	return c.Conn.Close()
 }
 
 func (d *sshTunnelDialer) getOrConnect(ctx context.Context) (*ssh.Client, error) {
