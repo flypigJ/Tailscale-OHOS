@@ -1139,6 +1139,7 @@ export class VpnSessionController {
     const generation: number = this.vpnCommandStateMachine.currentLifecycleGeneration();
     this.stopVpnExtensionForApp()
       .then(() => {
+        this.lastSelfDisconnectCompletedAtMs = Date.now();
         if (generation !== this.vpnCommandStateMachine.currentLifecycleGeneration()) {
           return;
         }
@@ -1147,6 +1148,10 @@ export class VpnSessionController {
         if (!this.vpnAutoRecovery.armed()) {
           this.startBackend(false);
           this.host.scheduleLifecycleTask(() => this.refreshBackendStatus(), 1500);
+        } else {
+          this.host.setBackendReady(true);
+          this.host.setBackendInitializationVisible(false);
+          this.host.setDevicesLoading(false);
         }
       })
       .catch((error: BusinessError) => {
@@ -1356,7 +1361,22 @@ export class VpnSessionController {
         this.refreshVpnProbeStatus()) {
         return true;
       }
-      if (this.vpnAutoRecovery.takeAttempt(this.lastConfirmedVpnHeartbeatMs, absent, Date.now())) {
+      const nowMs: number = Date.now();
+      if (!absent && this.ownSessionTerminatedAndSettled(token, nowMs)) {
+        const foreignVpnActive: boolean = await this.systemVpnPresentFn();
+        if (generation !== this.host.getLifecycleGeneration() || !this.host.isAppShellReady() ||
+          !this.vpnAutoRecovery.current(token) || !this.host.isControlServerConfirmed() ||
+          this.host.isConnectInProgress() || this.host.isDisconnectInProgress() ||
+          this.refreshVpnProbeStatus()) {
+          return true;
+        }
+        if (foreignVpnActive && this.ownSessionTerminatedAndSettled(token, Date.now())) {
+          this.host.recordDiagnosticEvent('vpn_foreign_active_observed', 'recovery');
+          this.cancelVpnAutoRecovery();
+          return false;
+        }
+      }
+      if (this.vpnAutoRecovery.takeAttempt(this.lastConfirmedVpnHeartbeatMs, absent, nowMs)) {
         this.host.recordDiagnosticEvent('vpn_auto_reconnect_requested', 'recovery');
         this.beginVpnConnection(true);
       }
@@ -1364,6 +1384,37 @@ export class VpnSessionController {
       this.vpnAutoRecoveryInFlight = false;
     }
     return true;
+  }
+
+  private ownSessionTerminatedAndSettled(token: number, nowMs: number): boolean {
+    if (token <= 0 || (this.lastSelfDisconnectCompletedAtMs > 0 &&
+      nowMs - this.lastSelfDisconnectCompletedAtMs < VPN_HEARTBEAT_FRESH_MS)) {
+      return false;
+    }
+    try {
+      const statusFileName: string = typeof VPN_PROBE_STATUS_FILE_NAME === 'string' ?
+        VPN_PROBE_STATUS_FILE_NAME : 'vpn-probe-status.txt';
+      const statusText: string | undefined = typeof this.vpnCommandGateway.readCommandFile === 'function' ?
+        this.vpnCommandGateway.readCommandFile(this.host.getFilesDir(), statusFileName) :
+        fileIo.readTextSync(`${this.host.getFilesDir()}/${statusFileName}`);
+      if (statusText === undefined || statusText.trim().length === 0) {
+        return false;
+      }
+      const match: RegExpMatchArray | null = statusText.match(/heartbeatMs=(\d+)/);
+      const heartbeatMs: number = match !== null ? Number(match[1]) : 0;
+      if (heartbeatMs < token || nowMs - heartbeatMs < VPN_HEARTBEAT_FRESH_MS) {
+        return false;
+      }
+      const normalized: string = statusText.trim().toLowerCase();
+      return normalized.includes('extension destroyed') ||
+        normalized.includes('vpn disconnected') ||
+        normalized.startsWith('stopped') ||
+        (normalized.startsWith('failed') &&
+          !normalized.includes('status unavailable') &&
+          !normalized.startsWith('failed | backend status'));
+    } catch (_error) {
+      return false;
+    }
   }
 
   // --- Connect, Fast-Reconnect, Disconnect & Conflict ---
@@ -1383,7 +1434,7 @@ export class VpnSessionController {
   /** Every app-initiated stop is recorded so the extension can tell it from an outside stop. */
   stopVpnExtensionForApp(): Promise<void> {
     this.vpnCommandGateway.writeCommandFile(this.host.getFilesDir(), VPN_APP_STOP_FILE_NAME,
-      VpnStopOrigin.appStopRecord(Date.now()));
+      VpnStopOrigin.appStopRecord(Date.now(), this.vpnAutoRecovery.token()));
     return this.vpnCommandGateway.stopVpnExtension(this.vpnWant());
   }
 
@@ -1792,7 +1843,6 @@ export class VpnSessionController {
       this.host.recordDiagnosticEvent('vpn_authorization_declined', 'system');
     });
     this.clearVpnBackendHandoffFiles();
-    VpnStopOrigin.clearAppStop(this.host.getFilesDir());
     this.preemptUiBackendForConnect();
     this.host.setVpnStatus('Requesting HarmonyOS VPN authorization');
     const want: Want = this.vpnWant();

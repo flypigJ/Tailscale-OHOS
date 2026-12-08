@@ -30,7 +30,7 @@ import { PhysicalDnsService, PhysicalDnsSnapshot } from '../services/PhysicalDns
 import { DnsRuntimeService, DnsSystemPlan } from '../services/DnsRuntimeService';
 import BuildProfile from 'BuildProfile';
 import { DnsRebuildPolicy } from '../services/DnsRebuildPolicy';
-import { VPN_APP_STOP_FILE_NAME, VpnStopOrigin } from '../services/VpnStopOrigin';
+import { VpnStopOrigin } from '../services/VpnStopOrigin';
 import { PortForwardService } from '../services/PortForwardService';
 import { PortForwardCredentialVault } from '../services/PortForwardCredentialVault';
 import { VpnExtensionRpcServer, VpnRawRpcEnvelope } from '../services/VpnExtensionRpcChannel';
@@ -356,6 +356,8 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
       vpnExtension.stopVpnExtensionAbility(want).catch(() => {});
       return;
     }
+    this.createdAtMs = Date.now();
+    this.terminalDestroyPublished = false;
     this.runtimeDiagnostic.start(this.context.filesDir, 'vpn');
     try {
       this.memoryRelief.register(
@@ -403,9 +405,6 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
     // stop request. Never let that stale request stop a newly created session.
     this.writeTextFile(`${this.context.filesDir}/${VPN_STOP_REQUEST_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${VPN_STOP_RESPONSE_FILE_NAME}`, '');
-    this.writeTextFile(`${this.context.filesDir}/${VPN_APP_STOP_FILE_NAME}`, '');
-    this.createdAtMs = Date.now();
-    this.terminalDestroyPublished = false;
     this.writeTextFile(`${this.context.filesDir}/${VPN_BACKEND_HANDOFF_REQUEST_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${VPN_BACKEND_HANDOFF_RESPONSE_FILE_NAME}`, '');
     this.writeTextFile(`${this.context.filesDir}/${LOCAL_SEND_REFRESH_REQUEST_FILE_NAME}`, '');
@@ -3129,6 +3128,6 @@ export default class TailscaleVpnExtensionAbility extends VpnExtensionAbility {
   // another VPN). The UI must not auto-reconnect after the latter.
   private destroyedStatus(): string {
     return VpnStopOrigin.destroyedStatus(this.explicitStopRequested ||
-      VpnStopOrigin.appStopRequested(this.context.filesDir, Date.now(), this.createdAtMs ?? 0));
+      VpnStopOrigin.appStopRequested(this.context.filesDir, Date.now(), this.createdAtMs, this.startupIntentMs));
   }
 }

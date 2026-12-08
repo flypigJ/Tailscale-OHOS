@@ -550,14 +550,75 @@ test('the extension reports an outside stop only when the app did not ask for it
   f.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: f.now - 1000 }));
   assert.equal(e.destroyedStatus(), 'VPN extension destroyed | system stop');
 });
-test('starting a new extension clears stale app-stop records and same-ms outside stops end intent', () => {
-  const f = controllerFixture(); f.arm(); const token = f.policy.token();
-  f.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: f.now }));
-  f.activeCommand = 1; f.c.connectCommandId = 1;
+test('overlapping old onDestroy preserves app-stop while same-ms new session still detects outside stops', async () => {
+  const f = controllerFixture();
+  loadEtsModules(['services/VpnStopOrigin'], f.sandbox);
+  const methods = ['startupIntentAllowed', 'onCreate', 'destroyedStatus'].map(n => method(extensionSource, n)).join('\n');
+  vm.runInContext(clean('class Extension {\n' + methods + '\n}') + '\nglobalThis.Extension = Extension;', f.sandbox);
+
+  f.arm();
+  const oldToken = f.policy.token();
+  const oldCreatedAt = f.now;
+  f.now += 1000;
+
+  // App stops the first session, then immediately starts a new session in the same millisecond
+  // before the old extension process reaches onDestroy().
+  f.c.cancelVpnAutoRecovery();
+  await f.c.stopVpnExtensionForApp();
+
+  f.policy.request(f.now);
+  f.policy.save('/files');
+  const newToken = f.policy.token();
+  f.activeCommand = 1;
+  f.c.connectCommandId = 1;
   f.c.requestVpnExtensionStart(1);
-  assert.equal(f.files.get('/files/vpn-app-stop.json') ?? '', '', 'new start clears old app-stop record');
-  probeStatus(f, 'VPN extension destroyed | system stop', token);
-  assert.equal(f.policy.wanted(), false, 'same-ms outside stop still ends the intent');
+
+  const oldExt = new f.sandbox.Extension();
+  oldExt.context = { filesDir: '/files' };
+  oldExt.explicitStopRequested = false;
+  oldExt.createdAtMs = oldCreatedAt;
+  oldExt.startupIntentMs = oldToken;
+
+  const newExt = new f.sandbox.Extension();
+  newExt.context = { filesDir: '/files' };
+  newExt.explicitStopRequested = false;
+  newExt.createdAtMs = f.now;
+  newExt.startupIntentMs = newToken;
+
+  f.now += 10;
+  assert.equal(oldExt.destroyedStatus(), 'VPN extension destroyed',
+    'starting a new session must not erase the pending app-stop for the overlapping old onDestroy');
+  probeStatus(f, oldExt.destroyedStatus(), f.now);
+  assert.equal(f.policy.wanted(), true, 'late old onDestroy must not cancel the new session intent');
+
+  assert.equal(newExt.destroyedStatus(), 'VPN extension destroyed | system stop',
+    'same-ms new session must not inherit the previous session app-stop record');
+  probeStatus(f, newExt.destroyedStatus(), f.now);
+  assert.equal(f.policy.wanted(), false, 'outside stop of the new session ends the new intent');
+
+  // Early onCreate scope failure must still stamp createdAtMs before returning.
+  const fEarly = fixture();
+  loadEtsModules(['services/VpnStopOrigin'], fEarly.sandbox);
+  vm.runInContext(clean('class Extension {\n' + methods + '\n}') + '\nglobalThis.Extension = Extension;', fEarly.sandbox);
+  fEarly.policy.request(fEarly.now);
+  fEarly.policy.save('/files');
+  const earlyFailToken = fEarly.policy.token();
+  fEarly.files.set('/files/vpn-app-stop.json', JSON.stringify({ requestedAtMs: fEarly.now - 5 }));
+  fEarly.sandbox.ControlServerConfig = { load: () => ({ confirmed: true, controlURL: 'https://test.invalid' }) };
+  fEarly.sandbox.ControlServerPresets = { ensure: () => undefined };
+  const earlyExt = new fEarly.sandbox.Extension();
+  earlyExt.context = { filesDir: '/files' };
+  earlyExt.explicitStopRequested = false;
+  earlyExt.serverProfileToken = '';
+  earlyExt.runtimeDiagnostic = { start() {} };
+  earlyExt.memoryRelief = { register() {} };
+  earlyExt.recordDiagnosticEvent = () => { throw Error('must return on early scope failure'); };
+  let earlyStatus = '';
+  earlyExt.writeStatus = status => { earlyStatus = status; };
+  earlyExt.onCreate({ parameters: { mesharcIntentMs: earlyFailToken } });
+  assert.equal(earlyStatus, 'FAILED | VPN cache scope unavailable');
+  assert.equal(earlyExt.createdAtMs, fEarly.now);
+  assert.equal(earlyExt.destroyedStatus(), 'VPN extension destroyed | system stop');
 });
 test('restore resets in-memory intent when the persisted intent file was deleted or cancelled', () => {
   const f = fixture(); f.arm();
@@ -576,11 +637,56 @@ test('recoverFailedVpnExtension cancels unarmed intent and avoids UI backend chu
   assert.equal(fUnarmed.uiBackendStarts ?? 0, 1);
 
   const fArmed = controllerFixture(); fArmed.arm();
+  let ready = false;
+  let loading = true;
+  fArmed.c.host.setBackendReady = v => { ready = v; };
+  fArmed.c.host.setDevicesLoading = v => { loading = v; };
   fArmed.c.vpnCommandStateMachine.currentLifecycleGeneration = () => 1;
   fArmed.c.recoverFailedVpnExtension('FAILED | VPN DNS | reconfiguration unavailable');
   await flush();
   assert.equal(fArmed.policy.armed(), true, 'armed session stays eligible for auto-reconnect');
   assert.equal(fArmed.uiBackendStarts ?? 0, 0, 'does not boot UI tsnet right before auto-reconnect');
+  assert.equal(ready, true, 'UI shell stays interactive while waiting for auto-reconnect');
+  assert.equal(loading, false, 'devices spinner is cleared while waiting for auto-reconnect');
+});
+test('foreign VPN active after settled terminal failure cancels armed recovery and recovers UI backend, unlike offline or non-terminal states', async () => {
+  const f = controllerFixture();
+  f.arm();
+  const token = f.policy.token();
+  f.c.backendStatus = 'STOPPED';
+  f.c.vpnCommandStateMachine.currentLifecycleGeneration = () => 1;
+  f.c.recoverFailedVpnExtension('FAILED | VPN DNS | reconfiguration unavailable');
+  await flush();
+
+  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${f.now}`);
+  // Foreign BEARER_VPN reported immediately (< 5 s settle window): could still be dying own TUN.
+  f.caps = { bearerTypes: [4] };
+  f.now += 1000;
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true, 'within teardown settle window, BEARER_VPN does not cancel recovery');
+  assert.equal(f.uiBackendStarts ?? 0, 0);
+
+  // Offline (> 5 s settle window, 0 active nets): keep armed recovery waiting for connectivity.
+  f.now += 6000;
+  f.nets = [];
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true, 'offline state keeps armed auto-recovery waiting');
+  assert.equal(f.uiBackendStarts ?? 0, 0);
+
+  // Stale non-terminal Running status with BEARER_VPN: could be our own stalled extension, never hijack.
+  f.nets = [{ netId: 1 }];
+  f.caps = { bearerTypes: [4] };
+  f.files.set('/files/vpn-probe-status.txt', `OK | state=Running | tun=true | heartbeatMs=${token + 500}`);
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true, 'non-terminal status with BEARER_VPN never cancels own session');
+  assert.equal(f.uiBackendStarts ?? 0, 0);
+
+  // Settled terminal own-session status + active BEARER_VPN = foreign VPN took over: cancel & start UI backend.
+  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${token + 500}`);
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), false, 'settled terminal own extension + active BEARER_VPN cancels recovery');
+  assert.equal(f.uiBackendStarts ?? 0, 1, 'UI backend recovers once foreign VPN blocks auto-reconnect');
+  assert.ok(f.events.some(event => event[0] === 'vpn_foreign_active_observed'));
 });
 
 

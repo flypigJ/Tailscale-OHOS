@@ -1125,6 +1125,7 @@ export struct BridgeStatus {
       this.backendInitializationVisible = false;
       this.devicesLoading = false;
       if (vpnIsLive) {
+        this.cancelVpnAutoRecovery();
         this.vpnSessionController.stopVpnExtensionDirect().catch(() => {
           // The extension also refuses to restore its backend without a confirmed server.
         });
