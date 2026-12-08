@@ -26,10 +26,11 @@ export class VpnStopOrigin {
   }
 
   /**
-   * True when the app asked for a stop of this session within the freshness window and after
-   * minRequestedAtMs. Matching intentMs when both sides know their session token keeps an
-   * overlapping prior session's onDestroy covered without letting a newly started session
-   * inherit the prior stop record—even within the same millisecond.
+   * True when the app asked for a stop within the freshness window and after minRequestedAtMs.
+   * Requiring sessionIntentMs <= recordedIntentMs when both tokens are known covers any older
+   * or current session stopped by the app—even if the UI already allocated a newer intent token—
+   * while preventing a newly started session (sessionIntentMs > recordedIntentMs) from inheriting
+   * the prior session's stop record within the same millisecond.
    */
   static appStopRequested(
     filesDir: string,
@@ -47,7 +48,7 @@ export class VpnStopOrigin {
       const recordedIntentMs: number = typeof record.intentMs === 'number' &&
         Number.isSafeInteger(record.intentMs) && record.intentMs > 0 ? record.intentMs : 0;
       const intentMatches: boolean = recordedIntentMs === 0 || sessionIntentMs <= 0 ||
-        recordedIntentMs === sessionIntentMs;
+        sessionIntentMs <= recordedIntentMs;
       return Number.isSafeInteger(record.requestedAtMs) &&
         record.requestedAtMs >= minRequestedAtMs &&
         intentMatches &&

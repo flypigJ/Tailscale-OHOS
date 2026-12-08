@@ -248,7 +248,23 @@ export class VpnCommandGateway {
   }
 
   writeCommandFile(filesDir: string, fileName: string, content: string): boolean {
-    return this.writeTextFile(`${filesDir}/${fileName}`, content);
+    const path: string = `${filesDir}/${fileName}`;
+    const temporaryPath: string = `${path}.tmp`;
+    try {
+      if (!this.writeTextFile(temporaryPath, content)) {
+        return false;
+      }
+      fileIo.renameSync(temporaryPath, path);
+      return true;
+    } catch (_error) {
+      try {
+        if (fileIo.accessSync(temporaryPath)) {
+          fileIo.unlinkSync(temporaryPath);
+        }
+      } catch (_cleanupError) {
+      }
+      return false;
+    }
   }
 
   readCommandFile(filesDir: string, fileName: string): string | undefined {

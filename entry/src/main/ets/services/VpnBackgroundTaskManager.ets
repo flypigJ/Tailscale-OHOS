@@ -83,6 +83,7 @@ export class VpnBackgroundTaskManager {
   private notificationPublishCount: number = 0;
   private suspendedTaskNeedsRefresh: boolean = false;
   private suspendDelayId: number = -1;
+  private taskStartedAtMs: number = 0;
 
   private readonly cancelCallback =
     (info: backgroundTaskManager.ContinuousTaskCancelInfo): void => {
@@ -108,6 +109,7 @@ export class VpnBackgroundTaskManager {
       // Only a matching system task ID can cancel this VPN's protection.
       this.cancellationRevision++;
       this.task = undefined;
+      this.taskStartedAtMs = 0;
       const userCancelled: boolean =
         info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL ||
         info.reason === backgroundTaskManager.ContinuousTaskCancelReason.USER_CANCEL_REMOVE_NOTIFICATION;
@@ -276,6 +278,11 @@ export class VpnBackgroundTaskManager {
       }
       if (this.task !== undefined) {
         this.releaseSuspendBridge();
+        if (this.retryCount > 0 && this.taskStartedAtMs > 0 &&
+          Date.now() - this.taskStartedAtMs >= VPN_STATUS_GRACE_MS) {
+          this.retryCount = 0;
+          this.nextStartAtMs = 0;
+        }
       }
       await this.syncKeepalive();
       if (this.monitoring && generation === this.lifecycleGeneration && this.task !== undefined) {
@@ -340,6 +347,7 @@ export class VpnBackgroundTaskManager {
       // No identity means no safe cancellation matching or publication. Keep
       // ownership, do not create another task, and retry identity separately.
       this.task = task;
+      this.taskStartedAtMs = Date.now();
       const pendingStatus: VpnRuntimeStatus = this.readStatus(context.filesDir);
       if (!this.monitoring || generation !== this.lifecycleGeneration || pendingStatus.state === 'disconnected' ||
         (allowPendingConnect && pendingStatus.state !== 'connected' && !this.hasPendingConnectIntent(context.filesDir))) {
@@ -359,6 +367,7 @@ export class VpnBackgroundTaskManager {
         info.id === task.continuousTaskId);
     this.earlyCancellations = [];
     this.task = task;
+    this.taskStartedAtMs = Date.now();
     if (earlyCancellation !== undefined) {
       // The system already removed this exact task; honor its reason without
       // publishing or stopping an unrelated task created in the meantime.
@@ -451,6 +460,7 @@ export class VpnBackgroundTaskManager {
       }
       if (id !== undefined) await backgroundTaskManager.stopBackgroundRunning(context, id);
       this.task = undefined;
+      this.taskStartedAtMs = 0;
       this.notificationPublishCount = 0;
       this.cleanupPending = false;
       this.earlyCancellations = [];

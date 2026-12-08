@@ -596,6 +596,26 @@ test('overlapping old onDestroy preserves app-stop while same-ms new session sti
   probeStatus(f, newExt.destroyedStatus(), f.now);
   assert.equal(f.policy.wanted(), false, 'outside stop of the new session ends the new intent');
 
+  // Narrow overlap: if a newer connect intent was already requested in the UI before the app
+  // stops a lingering older extension instance, that older instance (oldToken < recordedToken)
+  // is still covered as an app-initiated stop and must not emit system stop.
+  f.policy.request(f.now + 100);
+  f.policy.save('/files');
+  await f.c.stopVpnExtensionForApp();
+  assert.equal(oldExt.destroyedStatus(), 'VPN extension destroyed',
+    'older lingering instance stopped after a newer intent token was allocated is still app-stopped');
+
+  // VpnCommandGateway.writeCommandFile writes atomically via .tmp -> renameSync so readers in the
+  // extension process never observe a truncated vpn-app-stop.json mid-write.
+  const realGateway = new f.sandbox.VpnCommandGateway();
+  f.writes.length = 0;
+  f.sandbox.fileIo.accessSync = p => f.files.has(p);
+  assert.equal(realGateway.writeCommandFile('/files', 'vpn-app-stop.json', '{"requestedAtMs":123}'), true);
+  assert.ok(f.writes.some(([op, target]) => op === 'open' && target === '/files/vpn-app-stop.json.tmp'),
+    'writeCommandFile must stage through .tmp');
+  assert.ok(f.writes.some(([op, target]) => op === 'rename' && target === '/files/vpn-app-stop.json'),
+    'writeCommandFile must atomically rename into place');
+
   // Early onCreate scope failure must still stamp createdAtMs before returning.
   const fEarly = fixture();
   loadEtsModules(['services/VpnStopOrigin'], fEarly.sandbox);
@@ -649,7 +669,7 @@ test('recoverFailedVpnExtension cancels unarmed intent and avoids UI backend chu
   assert.equal(ready, true, 'UI shell stays interactive while waiting for auto-reconnect');
   assert.equal(loading, false, 'devices spinner is cleared while waiting for auto-reconnect');
 });
-test('foreign VPN active after settled terminal failure cancels armed recovery and recovers UI backend, unlike offline or non-terminal states', async () => {
+test('foreign VPN active after settled terminal failure requires 15s settle + 3 consecutive polls and throttles offline probes', async () => {
   const f = controllerFixture();
   f.arm();
   const token = f.policy.token();
@@ -658,33 +678,59 @@ test('foreign VPN active after settled terminal failure cancels armed recovery a
   f.c.recoverFailedVpnExtension('FAILED | VPN DNS | reconfiguration unavailable');
   await flush();
 
-  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${f.now}`);
-  // Foreign BEARER_VPN reported immediately (< 5 s settle window): could still be dying own TUN.
+  const terminatedAt = f.now;
+  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${terminatedAt}`);
+
+  // Even at +10 s (< 15 s settle window), slow kernel teardown reporting BEARER_VPN must NOT cancel recovery.
   f.caps = { bearerTypes: [4] };
-  f.now += 1000;
-  await f.c.refreshOrRecoverBackend(1);
-  assert.equal(f.policy.wanted(), true, 'within teardown settle window, BEARER_VPN does not cancel recovery');
+  f.now = terminatedAt + 10000;
+  for (let i = 0; i < 4; i++) {
+    await f.c.refreshOrRecoverBackend(1);
+  }
+  assert.equal(f.policy.wanted(), true, 'within 15 s settle window, BEARER_VPN never cancels recovery');
   assert.equal(f.uiBackendStarts ?? 0, 0);
 
-  // Offline (> 5 s settle window, 0 active nets): keep armed recovery waiting for connectivity.
-  f.now += 6000;
+  // Offline (> 15 s settle window, 0 active nets): keep armed recovery waiting AND throttle extra present probes.
+  f.now = terminatedAt + 16000;
   f.nets = [];
-  await f.c.refreshOrRecoverBackend(1);
+  const netsBeforeOfflinePolls = f.getNetsCalls;
+  for (let tick = 0; tick < 4; tick++) {
+    f.now += 1000;
+    await f.c.refreshOrRecoverBackend(1);
+  }
+  const offlineNetQueries = f.getNetsCalls - netsBeforeOfflinePolls;
   assert.equal(f.policy.wanted(), true, 'offline state keeps armed auto-recovery waiting');
+  assert.ok(offlineNetQueries <= 5, `offline polls must throttle duplicate present checks (got ${offlineNetQueries} getAllNets calls across 4 polls)`);
   assert.equal(f.uiBackendStarts ?? 0, 0);
 
   // Stale non-terminal Running status with BEARER_VPN: could be our own stalled extension, never hijack.
+  f.now += 6000;
   f.nets = [{ netId: 1 }];
   f.caps = { bearerTypes: [4] };
   f.files.set('/files/vpn-probe-status.txt', `OK | state=Running | tun=true | heartbeatMs=${token + 500}`);
-  await f.c.refreshOrRecoverBackend(1);
+  for (let i = 0; i < 3; i++) {
+    await f.c.refreshOrRecoverBackend(1);
+  }
   assert.equal(f.policy.wanted(), true, 'non-terminal status with BEARER_VPN never cancels own session');
   assert.equal(f.uiBackendStarts ?? 0, 0);
 
-  // Settled terminal own-session status + active BEARER_VPN = foreign VPN took over: cancel & start UI backend.
-  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${token + 500}`);
+  // Transient 1-2 poll BEARER_VPN blip followed by absence resets streak instead of cancelling recovery.
+  f.files.set('/files/vpn-probe-status.txt', `VPN extension destroyed | heartbeatMs=${terminatedAt}`);
   await f.c.refreshOrRecoverBackend(1);
-  assert.equal(f.policy.wanted(), false, 'settled terminal own extension + active BEARER_VPN cancels recovery');
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true, 'fewer than 3 consecutive foreign-VPN observations must not cancel');
+  f.caps = { bearerTypes: [1] };
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true);
+
+  // 3 consecutive confirmed polls after >= 15 s settle window cancel armed recovery and start UI backend.
+  f.caps = { bearerTypes: [4] };
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true);
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), true);
+  await f.c.refreshOrRecoverBackend(1);
+  assert.equal(f.policy.wanted(), false, '3 consecutive settled observations of foreign BEARER_VPN cancel recovery');
   assert.equal(f.uiBackendStarts ?? 0, 1, 'UI backend recovers once foreign VPN blocks auto-reconnect');
   assert.ok(f.events.some(event => event[0] === 'vpn_foreign_active_observed'));
 });

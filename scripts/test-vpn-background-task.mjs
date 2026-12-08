@@ -832,3 +832,24 @@ test('rebuilds suspended continuous task via transient delay bridge without unbi
   assert.deepEqual(f.delayCancels, [500]);
   assert.ok(eventNames(f).includes('background_suspended'));
 });
+
+test('a stable 60s continuous task resets retryCount across involuntary armed recoveries without breaking rapid cancellation backoff', async () => {
+  const f = fixture();
+  f.intent = { desired: true, requestedAtMs: f.now - 5000, connectedAtMs: f.now - 4000 };
+  f.startError = { code: 9800005 };
+  await f.start();
+  assert.equal(f.manager.retryCount, 1);
+
+  f.startError = null;
+  f.now += 30000;
+  f.live();
+  await f.tick();
+  assert.equal(f.starts.length, 2);
+  // Immediately after start (< 60 s), retryCount is still 1 so rapid flapping backs off to 60 s.
+  assert.equal(f.manager.retryCount, 1);
+
+  f.now += 60000;
+  f.live();
+  await f.tick();
+  assert.equal(f.manager.retryCount, 0, '60 s of stable connected task resets retryCount for future armed recoveries');
+});

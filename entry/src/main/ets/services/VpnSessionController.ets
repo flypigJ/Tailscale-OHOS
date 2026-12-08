@@ -73,6 +73,9 @@ const CONNECTION_START_FRAME_DELAY_MS: number = 32;
 const CONNECTION_POLL_INTERVAL_MS: number = 250;
 const BACKEND_READINESS_POLL_INTERVAL_MS: number = 250;
 const VPN_HEARTBEAT_FRESH_MS: number = 5000;
+const VPN_FOREIGN_TAKEOVER_SETTLE_MS: number = 15000;
+const VPN_FOREIGN_TAKEOVER_CONFIRM_POLLS: number = 3;
+const VPN_FOREIGN_TAKEOVER_OFFLINE_BACKOFF_MS: number = 5000;
 const VPN_HEARTBEAT_CONFIRM_TIMEOUT_MS: number = 2500;
 const VPN_CONNECTED_GRACE_MS: number = 8000;
 const FILE_WATCH_CLOSE_WRITE: number = 0x8;
@@ -331,6 +334,8 @@ export class VpnSessionController {
   vpnStopRequestId: number = 0;
   peerSnapshotSignature: string = '';
   emptyPeerSnapshotSinceMs: number = 0;
+  private foreignVpnObservedStreak: number = 0;
+  private nextForeignVpnProbeAtMs: number = 0;
 
   constructor(host: VpnSessionHost, deps?: VpnSessionDependencies) {
     this.host = host;
@@ -355,6 +360,8 @@ export class VpnSessionController {
     this.vpnHeartbeatObservationStartedAtMs = Date.now();
     this.vpnHeartbeatBaselineMs = 0;
     this.vpnHeartbeatConfirmed = false;
+    this.foreignVpnObservedStreak = 0;
+    this.nextForeignVpnProbeAtMs = 0;
     this.vpnAutoRecovery.restore(filesDir);
   }
 
@@ -1329,6 +1336,8 @@ export class VpnSessionController {
     this.vpnCommandStateMachine.complete(this.connectCommandId, VpnCommandState.STOPPED);
     this.vpnAutoRecovery.cancel();
     this.vpnAutoRecoveryCommandId = 0;
+    this.foreignVpnObservedStreak = 0;
+    this.nextForeignVpnProbeAtMs = 0;
     this.cachedVpnConnectConfig = '';
     this.cachedVpnConnectConfigAtMs = 0;
     try {
@@ -1362,7 +1371,12 @@ export class VpnSessionController {
         return true;
       }
       const nowMs: number = Date.now();
-      if (!absent && this.ownSessionTerminatedAndSettled(token, nowMs)) {
+      if (absent || !this.ownSessionTerminatedAndSettled(token, nowMs)) {
+        this.foreignVpnObservedStreak = 0;
+        if (absent) {
+          this.nextForeignVpnProbeAtMs = 0;
+        }
+      } else if (this.foreignVpnObservedStreak > 0 || nowMs >= this.nextForeignVpnProbeAtMs) {
         const foreignVpnActive: boolean = await this.systemVpnPresentFn();
         if (generation !== this.host.getLifecycleGeneration() || !this.host.isAppShellReady() ||
           !this.vpnAutoRecovery.current(token) || !this.host.isControlServerConfirmed() ||
@@ -1370,10 +1384,18 @@ export class VpnSessionController {
           this.refreshVpnProbeStatus()) {
           return true;
         }
-        if (foreignVpnActive && this.ownSessionTerminatedAndSettled(token, Date.now())) {
-          this.host.recordDiagnosticEvent('vpn_foreign_active_observed', 'recovery');
-          this.cancelVpnAutoRecovery();
-          return false;
+        const postProbeMs: number = Date.now();
+        if (foreignVpnActive && this.ownSessionTerminatedAndSettled(token, postProbeMs)) {
+          this.nextForeignVpnProbeAtMs = 0;
+          this.foreignVpnObservedStreak++;
+          if (this.foreignVpnObservedStreak >= VPN_FOREIGN_TAKEOVER_CONFIRM_POLLS) {
+            this.host.recordDiagnosticEvent('vpn_foreign_active_observed', 'recovery');
+            this.cancelVpnAutoRecovery();
+            return false;
+          }
+        } else {
+          this.foreignVpnObservedStreak = 0;
+          this.nextForeignVpnProbeAtMs = postProbeMs + VPN_FOREIGN_TAKEOVER_OFFLINE_BACKOFF_MS;
         }
       }
       if (this.vpnAutoRecovery.takeAttempt(this.lastConfirmedVpnHeartbeatMs, absent, nowMs)) {
@@ -1388,7 +1410,7 @@ export class VpnSessionController {
 
   private ownSessionTerminatedAndSettled(token: number, nowMs: number): boolean {
     if (token <= 0 || (this.lastSelfDisconnectCompletedAtMs > 0 &&
-      nowMs - this.lastSelfDisconnectCompletedAtMs < VPN_HEARTBEAT_FRESH_MS)) {
+      nowMs - this.lastSelfDisconnectCompletedAtMs < VPN_FOREIGN_TAKEOVER_SETTLE_MS)) {
       return false;
     }
     try {
@@ -1402,7 +1424,7 @@ export class VpnSessionController {
       }
       const match: RegExpMatchArray | null = statusText.match(/heartbeatMs=(\d+)/);
       const heartbeatMs: number = match !== null ? Number(match[1]) : 0;
-      if (heartbeatMs < token || nowMs - heartbeatMs < VPN_HEARTBEAT_FRESH_MS) {
+      if (heartbeatMs < token || nowMs - heartbeatMs < VPN_FOREIGN_TAKEOVER_SETTLE_MS) {
         return false;
       }
       const normalized: string = statusText.trim().toLowerCase();
