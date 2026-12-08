@@ -57,7 +57,11 @@ if [[ -f "$hvigor_wrapper" ]]; then
   unset NODE_PATH
   hvigor="$hvigor_wrapper"
 fi
+rm -rf "$ROOT/entry/build/release" "$ROOT/build/outputs/release"
 node "$hvigor" --mode module -p module=entry@default -p product="$Product" \
   -p buildMode=debug -p debuggable=true assembleHap --no-daemon
+if [[ -f "$ROOT/entry/build/default/outputs/default/entry-default-signed.hap" ]]; then
+  rm -f "$ROOT/entry/build/default/outputs/default/entry-default-unsigned.hap"
+fi
 
 printf 'HAP output: %s\n' "$ROOT/entry/build/default/outputs/default/"

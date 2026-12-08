@@ -16,6 +16,29 @@ if (-not (Test-Path -LiteralPath $hapPath)) {
   $hapPath = Join-Path $output 'entry-default-unsigned.hap'
 }
 $hapHash = (Get-FileHash -LiteralPath $hapPath -Algorithm SHA256).Hash.ToLowerInvariant()
+
+function Clear-StaleApmsArtifacts {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$ApmsRoot,
+    [Parameter(Mandatory = $true)]
+    [string]$KeepIdentity,
+    [Parameter(Mandatory = $true)]
+    [string]$CurrentArchiveRoot
+  )
+  foreach ($stagingDir in @('symbols', 'packaged')) {
+    $stagingPath = Join-Path $CurrentArchiveRoot $stagingDir
+    if (Test-Path -LiteralPath $stagingPath) {
+      Remove-Item -LiteralPath $stagingPath -Recurse -Force
+    }
+  }
+  if (Test-Path -LiteralPath $ApmsRoot) {
+    Get-ChildItem -LiteralPath $ApmsRoot -Force |
+      Where-Object { $_.Name -ne $KeepIdentity } |
+      ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+  }
+}
+
 $hap = [IO.Compression.ZipFile]::OpenRead($hapPath)
 try {
   $reader = [IO.StreamReader]::new($hap.GetEntry('module.json').Open())
@@ -44,6 +67,7 @@ try {
     if (-not $unchanged -or $saved.libraries.Count -ne 2) {
       throw "Archive exists but its inputs differ; preserve it for investigation: $zipPath"
     }
+    Clear-StaleApmsArtifacts -ApmsRoot (Join-Path $root 'artifacts\apms') -KeepIdentity $identity -CurrentArchiveRoot $archiveRoot
     Write-Host "APMS symbol archive unchanged and verified: $zipPath"
     return
   }
@@ -101,5 +125,6 @@ try {
   try { $manifest.modulesAbcSha256 = ([BitConverter]::ToString($sha.ComputeHash($abc))).Replace('-', '').ToLowerInvariant() }
   finally { $abc.Dispose(); $sha.Dispose() }
   $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $archiveRoot 'manifest.json') -Encoding UTF8
+  Clear-StaleApmsArtifacts -ApmsRoot (Join-Path $root 'artifacts\apms') -KeepIdentity $identity -CurrentArchiveRoot $archiveRoot
   Write-Host "APMS symbols verified and archived (not uploaded): $zipPath"
 } finally { $hap.Dispose() }

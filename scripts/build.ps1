@@ -167,6 +167,23 @@ if ($LASTEXITCODE -ne 0) {
   throw "OpenHarmony Go build failed with exit code $LASTEXITCODE"
 }
 
+$otherProduct = if ($Product -eq 'release') { 'default' } else { 'release' }
+foreach ($staleProductPath in @(
+  (Join-Path $projectRoot "entry\build\$otherProduct"),
+  (Join-Path $projectRoot "build\outputs\$otherProduct")
+)) {
+  if (Test-Path -LiteralPath $staleProductPath) {
+    Remove-Item -LiteralPath $staleProductPath -Recurse -Force
+  }
+}
+if ($Product -eq 'release') {
+  $releaseAppOutputDir = Join-Path $projectRoot 'build\outputs\release'
+  if (Test-Path -LiteralPath $releaseAppOutputDir) {
+    Get-ChildItem -LiteralPath $releaseAppOutputDir -Filter '*.app' -File -ErrorAction SilentlyContinue |
+      Remove-Item -Force
+  }
+}
+
 $hvigorEntry = if (Test-Path $hvigorWrapper) { $hvigorWrapper } else { $hvigor }
 if ($hvigorEntry -eq $hvigorWrapper) {
   # The wrapper loads the project's matching Hvigor/plugin dependency pair.
@@ -221,4 +238,18 @@ if ($LASTEXITCODE -ne 0) {
   -ReadElf (Join-Path $sdkHome 'default\openharmony\native\llvm\bin\llvm-readelf.exe')
 if ($LASTEXITCODE -ne 0) {
   throw "APMS symbol archive failed with exit code $LASTEXITCODE"
+}
+
+$signedHapPath = Join-Path $hapOutputDirectory 'entry-default-signed.hap'
+$unsignedHapPath = Join-Path $hapOutputDirectory 'entry-default-unsigned.hap'
+if ((Test-Path -LiteralPath $signedHapPath) -and (Test-Path -LiteralPath $unsignedHapPath)) {
+  Remove-Item -LiteralPath $unsignedHapPath -Force
+}
+if ($Product -eq 'release') {
+  $appOutputDirectory = Join-Path $projectRoot "build\outputs\$Product"
+  $hasSignedApp = @(Get-ChildItem -LiteralPath $appOutputDirectory -Filter '*-signed.app' -File -ErrorAction SilentlyContinue).Count -gt 0
+  if ($hasSignedApp) {
+    Get-ChildItem -LiteralPath $appOutputDirectory -Filter '*-unsigned.app' -File -ErrorAction SilentlyContinue |
+      Remove-Item -Force
+  }
 }
