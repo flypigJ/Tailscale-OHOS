@@ -679,6 +679,7 @@ func (af *activePortForward) handleTCPConn(localConn net.Conn) {
 		af.untrackConn(remoteConn)
 	}()
 
+	var peerHalfClosed atomic.Bool
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go guardGoroutine("port_forward.tcp_pipe", func() {
@@ -687,30 +688,41 @@ func (af *activePortForward) handleTCPConn(localConn net.Conn) {
 		wg.Done()
 	}, func() {
 		defer wg.Done()
-		writeFailed := copyStreamWithCounter(localConn, remoteConn, &af.rxBytes)
+		writeFailed := copyStreamWithCounter(localConn, remoteConn, &af.rxBytes, &peerHalfClosed)
 		closeWriteIfSupported(localConn)
 		if writeFailed {
-			_ = remoteConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			_ = remoteConn.SetReadDeadline(time.Now().Add(portForwardBrokenPipeDrainTimeout))
 			_ = localConn.Close()
 		} else {
-			_ = localConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+			peerHalfClosed.Store(true)
+			_ = localConn.SetReadDeadline(time.Now().Add(portForwardHalfCloseIdleTimeout))
 		}
 	})
 
-	writeFailed := copyStreamWithCounter(remoteConn, localConn, &af.txBytes)
+	writeFailed := copyStreamWithCounter(remoteConn, localConn, &af.txBytes, &peerHalfClosed)
 	closeWriteIfSupported(remoteConn)
 	if writeFailed {
-		_ = localConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_ = localConn.SetReadDeadline(time.Now().Add(portForwardBrokenPipeDrainTimeout))
 		_ = remoteConn.Close()
 	} else {
-		_ = remoteConn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		peerHalfClosed.Store(true)
+		_ = remoteConn.SetReadDeadline(time.Now().Add(portForwardHalfCloseIdleTimeout))
 	}
 	wg.Wait()
 }
 
-func copyStreamWithCounter(dst io.Writer, src io.Reader, counter *atomic.Int64) bool {
+const portForwardBrokenPipeDrainTimeout = 5 * time.Second
+
+// portForwardHalfCloseIdleTimeout bounds how long a half-closed TCP stream may stay completely idle
+// while allowing active streaming downloads/responses of arbitrary duration to continue unhindered.
+var portForwardHalfCloseIdleTimeout = 2 * time.Minute
+
+func copyStreamWithCounter(dst io.Writer, src net.Conn, counter *atomic.Int64, peerHalfClosed *atomic.Bool) bool {
 	buf := make([]byte, 32*1024)
 	for {
+		if peerHalfClosed != nil && peerHalfClosed.Load() {
+			_ = src.SetReadDeadline(time.Now().Add(portForwardHalfCloseIdleTimeout))
+		}
 		n, readErr := src.Read(buf)
 		if n > 0 {
 			written, writeErr := dst.Write(buf[:n])

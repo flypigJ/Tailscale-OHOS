@@ -947,6 +947,7 @@ test('PortForwardSettings toggleRule rejects enabling a conflicting port, and pa
   const sandbox = {
     Date: { now: () => 1_796_600_000_000 },
     fileIo: mem.fileIo,
+    $r: key => key,
     ...huksMocks
   };
   loadEtsModules(['@tailscale/common', 'services/AtomicFileStore', 'services/VpnExtensionRpcChannel',
@@ -956,26 +957,35 @@ test('PortForwardSettings toggleRule rejects enabling a conflicting port, and pa
   assert.match(extractClassMethod(vpnSource, 'dnsRequestsDrained'), /!this\.portForwardInFlight/);
   assert.match(extractClassMethod(ctrlSource, 'clearControlServerIpcFiles'), /PORT_FORWARD_STATUS_FILE_NAME/);
 
-  // 2. Enabling a disabled rule whose (protocol, localPort) conflicts with an active rule is rejected.
+  // 2. Enabling a disabled rule that fails validation forces a new ForEach key (snapping Toggle back to OFF)
+  //    and maps the exact PortForwardValidationError resource rather than hardcoding port_conflict.
   const ruleA = { id: 'a', name: 'A', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 8080,
     targetHost: '100.64.0.2', targetPort: 80, enabled: false };
   const ruleB = { id: 'b', name: 'B', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 8080,
     targetHost: '100.64.0.3', targetPort: 80, enabled: true };
+  const ruleBadHost = { id: 'bad', name: 'Bad', protocol: 'tcp', bindAddr: '127.0.0.1', localPort: 8090,
+    targetHost: 'invalid host!', targetPort: 80, enabled: false };
   sandbox.PortForwardService.saveRules('/files', [ruleA, ruleB]);
 
+  const helperMatch = settingsSource.match(/function portForwardValidationErrorResource\([\s\S]*?\n\}/);
+  assert.ok(helperMatch, 'expected portForwardValidationErrorResource helper in PortForwardSettings.ets');
   const toggleSnippet = [
+    helperMatch[0],
     'class SettingsHarness {',
     '  rules = [];',
     '  busy = false;',
     '  vpnConnected = false;',
     '  saveErrorVisible = false;',
-    '  toggleConflictVisible = false;',
+    '  toggleValidationError = "";',
+    '  toggleSnapRevision = 0;',
     '  savedSecretIds = [];',
     '  activeComponent = true;',
     '  statusSnapshot = emptyPortForwardSnapshot();',
     '  filesDir() { return "/files"; }',
     '  notifyEnabledCount() {}',
     '  syncCurrentRules() { return Promise.resolve(); }',
+    extractClassMethod(settingsSource, 'bannerErrorResource'),
+    extractClassMethod(settingsSource, 'ruleForEachKey'),
     extractClassMethod(settingsSource, 'commitRules'),
     extractClassMethod(settingsSource, 'toggleRule'),
     extractClassMethod(settingsSource, 'saveRuleAndSecret'),
@@ -985,10 +995,25 @@ test('PortForwardSettings toggleRule rejects enabling a conflicting port, and pa
   vm.runInContext(stripEtsModuleSyntax(toggleSnippet), sandbox);
 
   const harness = new sandbox.SettingsHarness();
-  harness.rules = sandbox.PortForwardService.loadRules('/files');
+  harness.rules = [...sandbox.PortForwardService.loadRules('/files'), ruleBadHost];
+  const keyBeforeConflict = harness.ruleForEachKey(harness.rules.find(r => r.id === 'a'));
   harness.toggleRule('a', true);
+  const keyAfterConflict = harness.ruleForEachKey(harness.rules.find(r => r.id === 'a'));
   assert.equal(harness.rules.find(r => r.id === 'a').enabled, false, 'conflicting rule stays disabled');
-  assert.equal(harness.toggleConflictVisible, true, 'conflict warning becomes visible');
+  assert.notEqual(keyAfterConflict, keyBeforeConflict, 'rejected toggle must advance ForEach key so Toggle snaps back to false');
+  assert.equal(harness.bannerErrorResource(), 'app.string.port_forward_error_port_conflict');
+
+  const keyBeforeBadHost = harness.ruleForEachKey(harness.rules.find(r => r.id === 'bad'));
+  harness.toggleRule('bad', true);
+  const keyAfterBadHost = harness.ruleForEachKey(harness.rules.find(r => r.id === 'bad'));
+  assert.equal(harness.rules.find(r => r.id === 'bad').enabled, false);
+  assert.notEqual(keyAfterBadHost, keyBeforeBadHost, 'second rejected toggle advances ForEach key again');
+  assert.equal(harness.bannerErrorResource(), 'app.string.port_forward_error_invalid_target_host',
+    'non-conflict validation error must surface its specific resource instead of port_conflict');
+
+  harness.rules = sandbox.PortForwardService.loadRules('/files');
+  harness.toggleRule('b', false);
+  assert.equal(harness.bannerErrorResource(), undefined, 'successful rule commit clears toggle validation error');
 
   // 3. Updating only the passphrase of an existing saved SSH key rule preserves the key and updates the passphrase.
   const sshRule = {

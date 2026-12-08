@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -361,4 +363,104 @@ func TestPortForwardUDPStopResetsActiveConnectionsAndClosedSnapshot(t *testing.T
 		t.Fatalf("snapshotStatus after stop() = %q, want stopped", st.State)
 	}
 }
+
+func TestPortForwardHalfClosedTCPStreamRefreshesIdleDeadlineDuringActiveTransfer(t *testing.T) {
+	prevIdle := portForwardHalfCloseIdleTimeout
+	portForwardHalfCloseIdleTimeout = 100 * time.Millisecond
+	defer func() {
+		portForwardHalfCloseIdleTimeout = prevIdle
+	}()
+
+	// Upstream server waits for client half-close (EOF), streams 10 chunks every 35ms (350ms total > 100ms),
+	// and on a second connection stalls silent after 1 chunk so the 100ms idle timeout reaps it.
+	upstreamLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen upstream: %v", err)
+	}
+	defer upstreamLn.Close()
+
+	var connIndex atomic.Int32
+	go func() {
+		for {
+			c, acceptErr := upstreamLn.Accept()
+			if acceptErr != nil {
+				return
+			}
+			idx := connIndex.Add(1)
+			go func(conn net.Conn, which int32) {
+				defer conn.Close()
+				req, readErr := io.ReadAll(conn)
+				if readErr != nil || string(req) != "GET" {
+					return
+				}
+				if which == 1 {
+					for i := 0; i < 10; i++ {
+						time.Sleep(35 * time.Millisecond)
+						if _, wErr := conn.Write([]byte("chunk;")); wErr != nil {
+							return
+						}
+					}
+					return
+				}
+				_, _ = conn.Write([]byte("head;"))
+				// Stall without closing so the proxy's half-close idle deadline must reap it.
+				time.Sleep(500 * time.Millisecond)
+			}(c, idx)
+		}
+	}()
+
+	upstreamAddr := upstreamLn.Addr().(*net.TCPAddr)
+	localPort := reserveFreeTCPPort(t)
+	mgr := newPortForwardManager()
+	defer mgr.stopAll()
+	snap := mgr.sync([]portForwardRule{{
+		ID: "half-close", Protocol: "tcp", BindAddr: "127.0.0.1",
+		LocalPort: localPort, TargetHost: "127.0.0.1", TargetPort: upstreamAddr.Port, Enabled: true,
+	}}, directDial)
+	if snap.Rules[0].State != "listening" {
+		t.Fatalf("listener not ready: %+v", snap)
+	}
+
+	// 1. Active stream after client half-close runs 3.5x longer than the idle timeout without cutoff.
+	c1, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial 1: %v", err)
+	}
+	defer c1.Close()
+	if _, err := c1.Write([]byte("GET")); err != nil {
+		t.Fatalf("write 1: %v", err)
+	}
+	if err := c1.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite 1: %v", err)
+	}
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got1, err := io.ReadAll(c1)
+	if err != nil {
+		t.Fatalf("read active half-closed stream: %v", err)
+	}
+	want1 := strings.Repeat("chunk;", 10)
+	if string(got1) != want1 {
+		t.Fatalf("half-closed stream truncated: got %q (%d bytes), want %q (%d bytes)", string(got1), len(got1), want1, len(want1))
+	}
+
+	// 2. Truly idle half-closed stream terminates promptly around portForwardHalfCloseIdleTimeout.
+	c2, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(localPort)), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial 2: %v", err)
+	}
+	defer c2.Close()
+	_, _ = c2.Write([]byte("GET"))
+	_ = c2.(*net.TCPConn).CloseWrite()
+	startIdle := time.Now()
+	_ = c2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got2, _ := io.ReadAll(c2)
+	elapsed := time.Since(startIdle)
+	if string(got2) != "head;" {
+		t.Fatalf("idle half-closed stream payload = %q, want %q", string(got2), "head;")
+	}
+	if elapsed >= 450*time.Millisecond {
+		t.Fatalf("idle half-closed stream took %v, expected idle reaper around 100ms", elapsed)
+	}
+}
+
 

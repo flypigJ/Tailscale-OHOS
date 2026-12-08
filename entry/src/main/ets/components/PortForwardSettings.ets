@@ -27,6 +27,29 @@ import { UiTokens } from './UiTokens';
 
 type SecretValidationError = '' | 'password_required' | 'key_required';
 
+function portForwardValidationErrorResource(error: PortForwardValidationError): Resource | undefined {
+  switch (error) {
+    case 'invalid_local_port':
+      return $r('app.string.port_forward_error_invalid_local_port');
+    case 'invalid_target_host':
+      return $r('app.string.port_forward_error_invalid_target_host');
+    case 'invalid_target_port':
+      return $r('app.string.port_forward_error_invalid_target_port');
+    case 'port_conflict':
+      return $r('app.string.port_forward_error_port_conflict');
+    case 'too_many_rules':
+      return $r('app.string.port_forward_error_too_many_rules');
+    case 'invalid_ssh_host':
+      return $r('app.string.port_forward_error_invalid_ssh_host');
+    case 'invalid_ssh_port':
+      return $r('app.string.port_forward_error_invalid_ssh_port');
+    case 'invalid_ssh_user':
+      return $r('app.string.port_forward_error_invalid_ssh_user');
+    default:
+      return undefined;
+  }
+}
+
 @CustomDialog
 struct PortForwardRuleDialog {
   controller?: CustomDialogController;
@@ -110,26 +133,7 @@ struct PortForwardRuleDialog {
     if (this.secretError === 'key_required') {
       return $r('app.string.port_forward_error_ssh_key_required');
     }
-    switch (this.validationError) {
-      case 'invalid_local_port':
-        return $r('app.string.port_forward_error_invalid_local_port');
-      case 'invalid_target_host':
-        return $r('app.string.port_forward_error_invalid_target_host');
-      case 'invalid_target_port':
-        return $r('app.string.port_forward_error_invalid_target_port');
-      case 'port_conflict':
-        return $r('app.string.port_forward_error_port_conflict');
-      case 'too_many_rules':
-        return $r('app.string.port_forward_error_too_many_rules');
-      case 'invalid_ssh_host':
-        return $r('app.string.port_forward_error_invalid_ssh_host');
-      case 'invalid_ssh_port':
-        return $r('app.string.port_forward_error_invalid_ssh_port');
-      case 'invalid_ssh_user':
-        return $r('app.string.port_forward_error_invalid_ssh_user');
-      default:
-        return undefined;
-    }
+    return portForwardValidationErrorResource(this.validationError);
   }
 
   private clearErrors(): void {
@@ -803,7 +807,8 @@ export struct PortForwardSettings {
   @State private statusSnapshot: PortForwardSnapshot = emptyPortForwardSnapshot();
   @State private busy: boolean = false;
   @State private saveErrorVisible: boolean = false;
-  @State private toggleConflictVisible: boolean = false;
+  @State private toggleValidationError: PortForwardValidationError = '';
+  @State private toggleSnapRevision: number = 0;
   private statusTimer: number = -1;
   private ruleDialogController?: CustomDialogController;
   private activeComponent: boolean = false;
@@ -986,7 +991,7 @@ export struct PortForwardSettings {
       return false;
     }
     this.saveErrorVisible = false;
-    this.toggleConflictVisible = false;
+    this.toggleValidationError = '';
     this.rules = nextRules;
     this.notifyEnabledCount();
     if (this.vpnConnected) {
@@ -996,6 +1001,20 @@ export struct PortForwardSettings {
       this.statusSnapshot = emptyPortForwardSnapshot();
     }
     return true;
+  }
+
+  private bannerErrorResource(): Resource | undefined {
+    if (this.toggleValidationError !== '') {
+      return portForwardValidationErrorResource(this.toggleValidationError);
+    }
+    if (this.saveErrorVisible) {
+      return $r('app.string.port_forward_error_save_failed');
+    }
+    return undefined;
+  }
+
+  private ruleForEachKey(rule: PortForwardRule): string {
+    return `${rule.id}:${rule.name}:${resolvePortForwardMode(rule.mode)}:${rule.enabled}:${rule.protocol}:${rule.bindAddr}:${rule.localPort}:${rule.targetHost}:${rule.targetPort}:${rule.sshHost ?? ''}:${rule.sshPort ?? 0}:${rule.sshUser ?? ''}:${rule.sshAuthType ?? ''}:${this.toggleSnapRevision}`;
   }
 
   private toggleRule(ruleId: string, enabled: boolean): void {
@@ -1009,9 +1028,12 @@ export struct PortForwardSettings {
     const existing: PortForwardRule = this.rules[index];
     const updated: PortForwardRule = stripPortForwardRuntimeSecrets(existing);
     updated.enabled = enabled;
-    if (enabled && validatePortForwardRule(updated, this.rules) !== '') {
-      this.toggleConflictVisible = true;
-      // Trigger @State re-render so the Toggle snaps back to disabled.
+    const validationError: PortForwardValidationError = enabled ?
+      validatePortForwardRule(updated, this.rules) : '';
+    if (validationError !== '') {
+      this.toggleValidationError = validationError;
+      this.toggleSnapRevision++;
+      // Advance toggleSnapRevision so ForEach remounts RuleCard and snaps Toggle back to false.
       this.rules = this.rules.slice();
       return;
     }
@@ -1527,10 +1549,9 @@ export struct PortForwardSettings {
       Column({ space: UiTokens.GROUP_GAP }) {
         this.IntroCard()
 
-        if (this.saveErrorVisible || this.toggleConflictVisible) {
+        if (this.bannerErrorResource() !== undefined) {
           Column() {
-            Text(this.toggleConflictVisible ?
-              $r('app.string.port_forward_error_port_conflict') : $r('app.string.port_forward_error_save_failed'))
+            Text(this.bannerErrorResource() as Resource)
               .fontSize(UiTokens.CAPTION_SIZE)
               .fontColor($r('app.color.status_error'))
               .width('100%')
@@ -1546,8 +1567,7 @@ export struct PortForwardSettings {
         } else {
           ForEach(this.rules, (rule: PortForwardRule) => {
             this.RuleCard(rule)
-          }, (rule: PortForwardRule) =>
-            `${rule.id}:${rule.name}:${resolvePortForwardMode(rule.mode)}:${rule.enabled}:${rule.protocol}:${rule.bindAddr}:${rule.localPort}:${rule.targetHost}:${rule.targetPort}:${rule.sshHost ?? ''}:${rule.sshPort ?? 0}:${rule.sshUser ?? ''}:${rule.sshAuthType ?? ''}`)
+          }, (rule: PortForwardRule) => this.ruleForEachKey(rule))
         }
       }
       .width('100%')
