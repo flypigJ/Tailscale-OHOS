@@ -564,6 +564,7 @@ func (b *backendController) startWithDeviceLocked(
 		}
 		return b.status()
 	}
+	b.startErr = ""
 	osVersion := b.osVersion
 	b.mu.Unlock()
 
@@ -812,9 +813,12 @@ func stripHuaweiBrand(deviceName string) string {
 // log this value.
 func (b *backendController) vpnConfig() string {
 	b.mu.Lock()
+	server := b.server
 	client := b.client
 	starting := b.starting
 	stateDir := b.stateDir
+	generation := b.generation
+	acceptDNS := b.dnsInput.tailnetEnabled
 	b.mu.Unlock()
 	if client == nil || starting {
 		return "FAILED | VPN config | backend not ready"
@@ -831,7 +835,13 @@ func (b *backendController) vpnConfig() string {
 	}
 	persistedExitNodeID, _ := readExitNodeChoice(stateDir)
 	if persistedExitNodeID != "" && prefs.ExitNodeID != tailcfg.StableNodeID(persistedExitNodeID) {
-		return "FAILED | VPN config | exit node restore pending"
+		restoredPrefs, ok := b.trySyncPersistedExitNode(
+			server, generation, client, stateDir, acceptDNS, status, persistedExitNodeID,
+		)
+		if !ok {
+			return "FAILED | VPN config | exit node restore pending"
+		}
+		prefs = restoredPrefs
 	}
 	var v4, v6 netip.Addr
 	for _, addr := range status.TailscaleIPs {
@@ -857,6 +867,59 @@ func (b *backendController) vpnConfig() string {
 	b.subnetRoutes = subnetRoutes
 	b.mu.Unlock()
 	return fmt.Sprintf("%s|%s|%s", v4.String(), v6Text, strings.Join(routes, ","))
+}
+
+// trySyncPersistedExitNode opportunistically reapplies a persisted exit-node
+// selection when startup's bounded restore window expired before the exit node
+// appeared in netmap status.
+func (b *backendController) trySyncPersistedExitNode(
+	server *tsnet.Server, generation uint64, client *local.Client,
+	stateDir string, acceptDNS bool, status *ipnstate.Status, persistedExitNodeID string,
+) (*ipn.Prefs, bool) {
+	if status == nil || client == nil || persistedExitNodeID == "" {
+		return nil, false
+	}
+	selectedID := tailcfg.StableNodeID(persistedExitNodeID)
+	peerAvailable := false
+	for _, peer := range status.Peer {
+		if peer.ID == selectedID && peer.ExitNodeOption {
+			peerAvailable = true
+			break
+		}
+	}
+	if !peerAvailable {
+		return nil, false
+	}
+	b.mu.Lock()
+	sameGeneration := b.server == server && b.generation == generation && b.client == client
+	b.mu.Unlock()
+	if !sameGeneration {
+		return nil, false
+	}
+	settings, err := readNetworkPreferences(stateDir)
+	if err != nil {
+		settings = defaultNetworkPreferences()
+	}
+	maskedPrefs := &ipn.MaskedPrefs{
+		Prefs: ipn.Prefs{
+			RouteAll:               settings.RouteAll,
+			CorpDNS:                acceptDNS,
+			ExitNodeAllowLANAccess: settings.ExitNodeAllowLANAccess,
+			ExitNodeID:             selectedID,
+		},
+		RouteAllSet:               true,
+		CorpDNSSet:                true,
+		ExitNodeAllowLANAccessSet: true,
+		ExitNodeIDSet:             true,
+	}
+	requestContext, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	updatedPrefs, prefsErr := client.EditPrefs(requestContext, maskedPrefs)
+	cancel()
+	if prefsErr != nil || updatedPrefs == nil || updatedPrefs.ExitNodeID != selectedID {
+		return nil, false
+	}
+	_ = writeNetworkPreferences(stateDir, settings)
+	return updatedPrefs, true
 }
 
 // exitNodes returns the exit-node choices intended for direct rendering in the
@@ -3129,13 +3192,76 @@ func (b *backendController) startAsync(
 
 func (b *backendController) setStartErrorFor(server *tsnet.Server, generation uint64, err error) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if b.server != server || b.generation != generation {
+		b.mu.Unlock()
 		return
 	}
-	b.starting = false
-	b.startErr = err.Error()
+	b.mu.Unlock()
+
+	b.lifecycleMu.Lock()
+	defer b.lifecycleMu.Unlock()
+
+	b.mu.Lock()
+	if b.server != server || b.generation != generation {
+		b.mu.Unlock()
+		return
+	}
+	engineLease := b.engineLease
+	b.engineLease = nil
+	tunDevice := b.tunDevice
+	b.tunDevice = nil
+	cancelStart := b.cancelStart
 	b.cancelStart = nil
+	cancelTaildropWatch := b.taildropWatchStop
+	b.taildropWatchStop = nil
+	cancelMeshArcDeviceSync := b.meshArcDeviceSyncStop
+	b.meshArcDeviceSyncStop = nil
+	cancelMemoryTrim := b.memoryTrimStop
+	b.memoryTrimStop = nil
+	b.generation++
+	retiredGeneration := b.generation
+	b.server = nil
+	b.client = nil
+	b.starting = false
+	errMsg := "startup failed"
+	if err != nil && strings.TrimSpace(err.Error()) != "" {
+		errMsg = err.Error()
+	}
+	b.startErr = errMsg
+	b.phase = "failed"
+	b.externalTun = false
+	b.dnsObservation = dnsConfigObservation{}
+	b.dnsRuntime = nil
+	b.dnsInput.staged = false
+	b.dnsInput.enabled = false
+	b.dnsInput.resolvers = nil
+	b.dnsInput.tailnetEnabled = false
+	b.dnsInput.customResolvers = nil
+	b.dnsInput.searchDomains = nil
+	b.mu.Unlock()
+
+	if cancelStart != nil {
+		cancelStart()
+	}
+	if cancelTaildropWatch != nil {
+		cancelTaildropWatch()
+	}
+	if cancelMeshArcDeviceSync != nil {
+		cancelMeshArcDeviceSync()
+	}
+	if cancelMemoryTrim != nil {
+		cancelMemoryTrim()
+	}
+	b.stopPortForwards(retiredGeneration)
+	if server != nil {
+		server.Close()
+	}
+	if tunDevice != nil {
+		_ = tunDevice.Close()
+	}
+	if engineLease != nil {
+		_ = engineLease.Close()
+	}
 }
 
 func (b *backendController) status() string {

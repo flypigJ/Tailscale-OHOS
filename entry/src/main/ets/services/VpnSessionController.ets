@@ -83,6 +83,8 @@ const FAST_RECONNECT_TTL_MS: number = 15000;
 const VPN_STOP_POLL_INTERVAL_MS: number = 50;
 const VPN_STOP_POLL_MAX_ATTEMPTS: number = 150;
 const VPN_CONFIG_BACKEND_NOT_READY: string = 'FAILED | VPN config | backend not ready';
+const VPN_CONFIG_BACKEND_NOT_RUNNING: string = 'FAILED | VPN config | backend not running';
+const VPN_PREFLIGHT_RECOVERY_MAX_ATTEMPTS: number = 200;
 
 export interface VpnTrafficSample {
   downloadBytesPerSecond: number;
@@ -158,6 +160,7 @@ export interface VpnSessionHost {
   getCacheDir: () => string;
   getLifecycleGeneration: () => number;
   isAppShellReady: () => boolean;
+  isAppInForeground?: () => boolean;
   isAppLockRequired: () => boolean;
   isLogoutInProgress: () => boolean;
   isDiagnosticActionInProgress: () => boolean;
@@ -299,6 +302,7 @@ export class VpnSessionController {
   lastSelfDisconnectCompletedAtMs: number = 0;
   backendReadinessPollTimer: number = -1;
   backendRestartDeferred: boolean = false;
+  backendRestartDeferredAtMs: number = 0;
   vpnBackendWasRunningBeforeConnect: boolean = false;
   vpnBackendHandoffInFlight: boolean = false;
   vpnFailedExtensionRecoveryInFlight: boolean = false;
@@ -390,9 +394,49 @@ export class VpnSessionController {
 
   setBackendRestartDeferred(deferred: boolean): void {
     this.backendRestartDeferred = deferred;
+    this.backendRestartDeferredAtMs = deferred ? Date.now() : 0;
     if (this.host.setBackendRestartDeferred !== undefined) {
       this.host.setBackendRestartDeferred(deferred);
     }
+  }
+
+  isAppInForeground(): boolean {
+    return this.host.isAppInForeground === undefined || this.host.isAppInForeground();
+  }
+
+  classifyVpnConfigFailurePhase(backendConfig: string): string {
+    if (backendConfig === VPN_CONFIG_BACKEND_NOT_READY) {
+      return 'backend_config_not_ready';
+    }
+    if (backendConfig === VPN_CONFIG_BACKEND_NOT_RUNNING) {
+      return 'backend_config_not_running';
+    }
+    if (backendConfig === 'FAILED | VPN config | preferences unavailable') {
+      return 'backend_config_prefs_unavailable';
+    }
+    if (backendConfig === 'FAILED | VPN config | exit node restore pending') {
+      return 'backend_config_exit_restore_pending';
+    }
+    if (backendConfig === 'FAILED | VPN config | IPv4 address unavailable') {
+      return 'backend_config_ipv4_unavailable';
+    }
+    if (backendConfig === 'FAILED | VPN config | exit route unavailable') {
+      return 'backend_config_exit_route_unavailable';
+    }
+    return 'backend_config';
+  }
+
+  classifyBackendStartFailurePhase(status: string): string {
+    if (status.includes('invalid control server')) {
+      return 'invalid_control_server';
+    }
+    if (status.includes('private state upgrade')) {
+      return 'private_state_upgrade';
+    }
+    if (status.includes('DNS base unavailable')) {
+      return 'dns_base_unavailable';
+    }
+    return DiagnosticPrivacy.classifyError(status).category;
   }
 
   isConnected(): boolean {
@@ -674,6 +718,13 @@ export class VpnSessionController {
         controlUrl
       );
       this.host.setBackendStatus(status);
+      if (status.startsWith('FAILED')) {
+        this.host.recordDiagnosticEvent('backend_start_failed', this.classifyBackendStartFailurePhase(status));
+        this.host.setBackendReady(true);
+        this.host.setBackendInitializationVisible(false);
+        this.host.setDevicesLoading(false);
+        return;
+      }
       this.startBackendReadinessPolling();
     } catch (error) {
       this.host.recordDiagnosticEvent('backend_start_failed', 'start');
@@ -1310,6 +1361,13 @@ export class VpnSessionController {
     if (this.host.isControlServerSwitching()) {
       return;
     }
+    if (this.backendRestartDeferred && this.backendRestartDeferredAtMs > 0 &&
+      Date.now() - this.backendRestartDeferredAtMs >= FAST_RECONNECT_TTL_MS &&
+      !this.isConnected() && !this.isConnecting() && !this.host.isDisconnectInProgress()) {
+      this.setBackendRestartDeferred(false);
+      this.host.setBackendStatus('STOPPED | backend deferred window expired');
+      this.host.recordDiagnosticEvent('backend_restart_deferred_completed', 'foreground_expired');
+    }
     if (this.host.isConnectInProgress() || this.host.isDisconnectInProgress() ||
       this.backendRestartDeferred || this.vpnFailedExtensionRecoveryInFlight ||
       this.vpnBackendHandoffInFlight || this.uiBackendPreemptPromise !== undefined ||
@@ -1512,8 +1570,13 @@ export class VpnSessionController {
       return;
     }
     const backendStatus: string = this.host.getBackendStatus();
-    if (!this.vpnBackendWasRunningBeforeConnect && !backendStatus.includes('starting') &&
-      !backendStatus.includes('state=Running')) {
+    const normalizedStatus: string = backendStatus.trim().toLowerCase();
+    const uiBackendStopped: boolean = normalizedStatus.length === 0 ||
+      normalizedStatus === 'stopped' ||
+      normalizedStatus.startsWith('stopped |') ||
+      normalizedStatus.startsWith('tailscale backend stopped') ||
+      normalizedStatus === 'ok | backend stopped';
+    if (!this.vpnBackendWasRunningBeforeConnect && uiBackendStopped) {
       return;
     }
     this.stopBackendReadinessPolling();
@@ -1618,6 +1681,11 @@ export class VpnSessionController {
         return;
       }
       this.setBackendRestartDeferred(false);
+      if (!this.isAppInForeground()) {
+        this.host.setBackendStatus('STOPPED | backend deferred in background');
+        this.host.recordDiagnosticEvent('backend_restart_deferred_completed', 'background_skipped');
+        return;
+      }
       this.host.recordDiagnosticEvent('backend_restart_deferred_completed', 'timeout');
       this.startBackend(false);
     }, FAST_RECONNECT_TTL_MS);
@@ -1779,7 +1847,8 @@ export class VpnSessionController {
         return;
       }
       if (backendConfig.startsWith('FAILED')) {
-        this.host.recordDiagnosticEvent('vpn_preflight_failed', 'backend_config');
+        this.host.recordDiagnosticEvent('vpn_preflight_failed',
+          this.classifyVpnConfigFailurePhase(backendConfig));
         this.cancelVpnAutoRecovery();
         const needsLogin: boolean = this.needsLogin() || !this.host.hasAuthenticatedSession();
         this.host.setVpnStatus(needsLogin ? 'Sign in to Tailscale before connecting' :
@@ -1823,7 +1892,29 @@ export class VpnSessionController {
     if (!backendConfig.startsWith('FAILED')) {
       return backendConfig;
     }
-    if (backendConfig === VPN_CONFIG_BACKEND_NOT_READY && this.canUseCachedConnectConfig()) {
+    let liveBackendStatus: string = this.host.getBackendStatus();
+    if (backendConfig !== VPN_CONFIG_BACKEND_NOT_READY &&
+      typeof this.vpnCommandGateway.backendStatusAsync === 'function') {
+      try {
+        liveBackendStatus = await this.vpnCommandGateway.backendStatusAsync();
+        if (!current()) {
+          return undefined;
+        }
+        if (liveBackendStatus.includes('NeedsLogin') ||
+          liveBackendStatus.includes('loginURLReady=true') ||
+          liveBackendStatus.includes('NeedsMachineAuth')) {
+          this.host.setBackendStatus(liveBackendStatus);
+        }
+      } catch (_error) {
+        liveBackendStatus = this.host.getBackendStatus();
+      }
+    }
+    const liveNeedsLogin: boolean = liveBackendStatus.includes('NeedsLogin') ||
+      liveBackendStatus.includes('loginURLReady=true');
+    const liveRequiresAuth: boolean = liveNeedsLogin || liveBackendStatus.includes('NeedsMachineAuth');
+    if ((backendConfig === VPN_CONFIG_BACKEND_NOT_READY ||
+      (backendConfig === VPN_CONFIG_BACKEND_NOT_RUNNING && !liveRequiresAuth)) &&
+      this.canUseCachedConnectConfig()) {
       if (this.tryFastReconnect(commandId)) {
         return undefined;
       }
@@ -1833,9 +1924,27 @@ export class VpnSessionController {
         return persistedConfig;
       }
     }
+    if (liveNeedsLogin) {
+      return backendConfig;
+    }
     this.host.recordDiagnosticEvent('backend_recovery_requested', 'connect_preflight');
+    const shouldStopExistingBackend: boolean =
+      typeof this.vpnCommandGateway.stopBackend === 'function' &&
+      !liveBackendStatus.includes('backend starting') &&
+      (backendConfig !== VPN_CONFIG_BACKEND_NOT_READY ||
+        liveBackendStatus.startsWith('FAILED') ||
+        liveBackendStatus.includes('LocalClient pending'));
+    if (shouldStopExistingBackend) {
+      this.stopBackendReadinessPolling();
+      try {
+        await this.vpnCommandGateway.stopBackend();
+      } catch (_error) {}
+      if (!this.host.isConnectInProgress() || !this.host.isControlServerConfirmed() || !current()) {
+        return undefined;
+      }
+    }
     this.startBackend(false);
-    for (let attempt: number = 0; attempt < 100; attempt++) {
+    for (let attempt: number = 0; attempt < VPN_PREFLIGHT_RECOVERY_MAX_ATTEMPTS; attempt++) {
       await new Promise<void>((resolve: () => void) => setTimeout(resolve, 100));
       if (!this.host.isConnectInProgress() || !this.host.isControlServerConfirmed() || !current()) {
         return undefined;
@@ -1848,8 +1957,34 @@ export class VpnSessionController {
         this.host.recordDiagnosticEvent('backend_recovery_completed', 'connect_preflight');
         return backendConfig;
       }
+      if ((attempt + 1) % 5 === 0 &&
+        (backendConfig === VPN_CONFIG_BACKEND_NOT_READY || backendConfig === VPN_CONFIG_BACKEND_NOT_RUNNING) &&
+        typeof this.vpnCommandGateway.backendStatusAsync === 'function') {
+        try {
+          const polledStatus: string = await this.vpnCommandGateway.backendStatusAsync();
+          if (!current()) {
+            return undefined;
+          }
+          if (polledStatus.startsWith('FAILED') || polledStatus.includes('NeedsLogin') ||
+            polledStatus.includes('loginURLReady=true') || polledStatus.includes('NeedsMachineAuth')) {
+            this.host.setBackendStatus(polledStatus);
+            this.host.setBackendReady(true);
+            this.host.setBackendInitializationVisible(false);
+            this.host.setDevicesLoading(false);
+            if (polledStatus.startsWith('FAILED')) {
+              this.host.recordDiagnosticEvent('backend_start_failed',
+                this.classifyBackendStartFailurePhase(polledStatus));
+            }
+          }
+        } catch (_error) {}
+      }
+      if (this.host.getBackendStatus().startsWith('FAILED') || this.needsLogin() ||
+        this.host.getBackendStatus().includes('NeedsMachineAuth')) {
+        break;
+      }
     }
-    this.host.recordDiagnosticEvent('backend_recovery_failed', 'connect_preflight');
+    this.host.recordDiagnosticEvent('backend_recovery_failed',
+      this.classifyVpnConfigFailurePhase(backendConfig));
     return backendConfig;
   }
 

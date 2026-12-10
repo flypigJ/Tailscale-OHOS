@@ -15,6 +15,7 @@ function createControllerFixture(options = {}) {
     controlURL: 'https://controlplane.tailscale.com',
     profileId: 'default',
     lifecycleGeneration: 1,
+    appInForeground: options.appInForeground ?? true,
     connectInProgress: false,
     disconnectInProgress: false,
     connected: false,
@@ -111,6 +112,7 @@ function createControllerFixture(options = {}) {
     getCacheDir: () => '/cache',
     getLifecycleGeneration: () => state.lifecycleGeneration,
     isAppShellReady: () => true,
+    isAppInForeground: () => state.appInForeground,
     isAppLockRequired: () => false,
     isLogoutInProgress: () => false,
     isDiagnosticActionInProgress: () => false,
@@ -706,4 +708,214 @@ test('manual connect prompts VPN conflict immediately when a foreign system VPN 
   g.ctrl.systemVpnPresentFn = async () => true;
   g.mem.files.set('/files/vpn-probe-status.txt', `OK | state=Running | tun=true | heartbeatMs=${g.scope.Date.now()}`);
   assert.equal(await g.ctrl.detectForeignSystemVpnConflict(), false);
+});
+
+test('deferBackendRestart skips background UI Go startup and refreshOrRecoverBackend expires overdue deferral in foreground', async () => {
+  const f = createControllerFixture({
+    appInForeground: false,
+    backendStatus: 'STOPPED | backend not started'
+  });
+  let now = f.scope.Date.now();
+  f.scope.Date.now = () => now;
+  f.mem.files.set('/files/vpn-connect-config.json', JSON.stringify({
+    createdAtMs: now,
+    config: '100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24'
+  }));
+  let deferredCallback;
+  f.ctrl.host.scheduleLifecycleTask = cb => { deferredCallback = cb; return 1; };
+  f.ctrl.startBackendReadinessPolling = () => {};
+  f.ctrl.refreshBackendStatus = async () => {};
+
+  assert.equal(f.ctrl.deferBackendRestart(), true);
+  assert.equal(f.ctrl.backendRestartDeferred, true);
+  assert.equal(typeof deferredCallback, 'function');
+
+  // Timer firing while backgrounded must NOT launch a background UI tsnet.Server.
+  deferredCallback();
+  assert.equal(f.calls.startBackend.length, 0);
+  assert.equal(f.ctrl.backendRestartDeferred, false);
+  assert.equal(f.state.backendStatus, 'STOPPED | backend deferred in background');
+  assert.ok(f.calls.events.some(e => e[0] === 'backend_restart_deferred_completed' && e[1] === 'background_skipped'));
+
+  // Returning to foreground triggers refreshOrRecoverBackend, which starts the UI backend cleanly.
+  f.state.appInForeground = true;
+  await f.ctrl.refreshOrRecoverBackend(f.state.lifecycleGeneration);
+  assert.equal(f.calls.startBackend.length, 1);
+
+  // If the app returns to foreground past FAST_RECONNECT_TTL_MS before the timer fires,
+  // refreshOrRecoverBackend expires the overdue deferral immediately and starts the UI backend.
+  const g = createControllerFixture({
+    appInForeground: false,
+    backendStatus: 'STOPPED | backend not started'
+  });
+  let gNow = g.scope.Date.now();
+  g.scope.Date.now = () => gNow;
+  g.mem.files.set('/files/vpn-connect-config.json', JSON.stringify({
+    createdAtMs: gNow,
+    config: '100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24'
+  }));
+  g.ctrl.host.scheduleLifecycleTask = () => 1;
+  g.ctrl.startBackendReadinessPolling = () => {};
+  g.ctrl.refreshBackendStatus = async () => { g.state.backendStatus = 'STOPPED | backend not started'; };
+  assert.equal(g.ctrl.deferBackendRestart(), true);
+  gNow += 15001;
+  g.state.appInForeground = true;
+  await g.ctrl.refreshOrRecoverBackend(g.state.lifecycleGeneration);
+  assert.equal(g.ctrl.backendRestartDeferred, false);
+  assert.equal(g.calls.startBackend.length, 1);
+  assert.ok(g.calls.events.some(e => e[0] === 'backend_restart_deferred_completed' && e[1] === 'foreground_expired'));
+});
+
+test('backendVpnConfigWithRecovery uses disk cache for authenticated backend not running but fails fast on live NeedsLogin', async () => {
+  const cached = '100.64.0.9|fd7a:115c:a1e0::9|10.0.0.0/24';
+
+  // Case 1: Authenticated session with stuck/non-running UI backend -> safe to use disk cache.
+  const f = createControllerFixture({
+    backendStatus: 'OK | state=Starting | tun=false',
+    liveVpnConfig: 'FAILED | VPN config | backend not running'
+  });
+  f.ctrl.persistLastConnectConfig(cached);
+  const cmd1 = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+  f.ctrl.connectCommandId = cmd1;
+  f.state.connectInProgress = true;
+  const cfg1 = await f.ctrl.backendVpnConfigWithRecovery(cmd1, f.state.lifecycleGeneration);
+  assert.equal(cfg1, cached);
+  assert.equal(f.calls.startBackend.length, 0);
+  assert.ok(f.calls.events.some(e => e[0] === 'vpn_config_cached_cold_start'));
+
+  // Case 2: Live backend status is NeedsLogin -> must NOT use cached config and must fail fast into NeedsLogin.
+  const g = createControllerFixture({
+    backendStatus: 'OK | state=NeedsLogin | loginURLReady=true | tun=false',
+    liveVpnConfig: 'FAILED | VPN config | backend not running'
+  });
+  g.ctrl.persistLastConnectConfig(cached);
+  const cmd2 = g.ctrl.vpnCommandStateMachine.begin(g.scope.VpnCoreCommand.CONNECT);
+  g.ctrl.connectCommandId = cmd2;
+  g.state.connectInProgress = true;
+  await g.ctrl.startVpnProbe(cmd2);
+  assert.equal(g.calls.startBackend.length, 0);
+  assert.equal(g.calls.startVpnExtension, 0);
+  assert.equal(g.state.vpnStatus, 'Sign in to Tailscale before connecting');
+  assert.ok(g.calls.events.some(e => e[0] === 'vpn_preflight_failed' && e[1] === 'backend_config_not_running'));
+});
+
+test('backendVpnConfigWithRecovery stops wedged UI backend before restarting and logs exact failure branch', async () => {
+  // Case 1: Wedged UI backend stops first, then fresh backendStart recovers config.
+  let recovered = false;
+  const f = createControllerFixture({
+    backendStatus: 'OK | state=Starting | tun=false'
+  });
+  f.ctrl.vpnCommandGateway.requestVpnConfig = async () => recovered ?
+    '100.64.0.9|fd7a:115c:a1e0::9|' : 'FAILED | VPN config | backend not running';
+  f.ctrl.vpnCommandGateway.stopBackend = async () => {
+    f.calls.stopBackend++;
+    f.state.backendStatus = 'OK | backend stopped';
+    return 'OK | backend stopped';
+  };
+  f.ctrl.vpnCommandGateway.startBackend = (...args) => {
+    f.calls.startBackend.push(args);
+    recovered = true;
+    return 'OK | backend starting | persistent private state';
+  };
+  f.scope.setTimeout = cb => queueMicrotask(cb);
+  f.ctrl.startBackendReadinessPolling = () => {};
+  const cmd1 = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+  f.ctrl.connectCommandId = cmd1;
+  f.state.connectInProgress = true;
+  const cfg = await f.ctrl.backendVpnConfigWithRecovery(cmd1, f.state.lifecycleGeneration);
+  assert.equal(cfg, '100.64.0.9|fd7a:115c:a1e0::9|');
+  assert.equal(f.calls.stopBackend, 1);
+  assert.equal(f.calls.startBackend.length, 1);
+  assert.ok(f.calls.events.some(e => e[0] === 'backend_recovery_completed'));
+
+  // Case 2: Unrecoverable exit-node failure records exact allowlisted branch token on both events.
+  const g = createControllerFixture({
+    backendStatus: 'OK | state=Running | tun=false',
+    liveVpnConfig: 'FAILED | VPN config | exit node restore pending'
+  });
+  g.scope.setTimeout = cb => queueMicrotask(cb);
+  g.ctrl.startBackendReadinessPolling = () => {};
+  const cmd2 = g.ctrl.vpnCommandStateMachine.begin(g.scope.VpnCoreCommand.CONNECT);
+  g.ctrl.connectCommandId = cmd2;
+  g.state.connectInProgress = true;
+  await g.ctrl.startVpnProbe(cmd2);
+  assert.ok(g.calls.events.some(e => e[0] === 'backend_recovery_failed' && e[1] === 'backend_config_exit_restore_pending'));
+  assert.ok(g.calls.events.some(e => e[0] === 'vpn_preflight_failed' && e[1] === 'backend_config_exit_restore_pending'));
+});
+
+test('startBackend records synchronous failure phase and preemptUiBackendForConnect handles Starting/LocalClient/FAILED', () => {
+  const f = createControllerFixture();
+  f.ctrl.vpnCommandGateway.startBackend = () => 'FAILED | backend start | private state upgrade';
+  let pollingStarted = false;
+  f.ctrl.startBackendReadinessPolling = () => { pollingStarted = true; };
+  f.ctrl.startBackend(false);
+  assert.equal(pollingStarted, false);
+  assert.equal(f.state.backendStatus, 'FAILED | backend start | private state upgrade');
+  assert.ok(f.calls.events.some(e => e[0] === 'backend_start_failed' && e[1] === 'private_state_upgrade'));
+
+  for (const status of [
+    'OK | state=Starting | tun=false',
+    'OK | backend initialized | LocalClient pending',
+    'FAILED | backend start | some error'
+  ]) {
+    const g = createControllerFixture({ backendStatus: status });
+    g.ctrl.vpnBackendWasRunningBeforeConnect = false;
+    g.ctrl.preemptUiBackendForConnect();
+    assert.equal(g.calls.stopBackend, 1, `preempt must stop UI backend for status=${status}`);
+  }
+
+  for (const stoppedStatus of [
+    '',
+    'STOPPED | backend not started',
+    'Tailscale Backend Stopped | control server not configured',
+    'OK | backend stopped'
+  ]) {
+    const g = createControllerFixture({ backendStatus: stoppedStatus });
+    g.ctrl.vpnBackendWasRunningBeforeConnect = false;
+    g.ctrl.preemptUiBackendForConnect();
+    assert.equal(g.calls.stopBackend, 0, `preempt must skip stopped UI backend for status=${stoppedStatus}`);
+  }
+});
+
+test('backendVpnConfigWithRecovery breaks early when async backendStatusAsync transitions to NeedsLogin or FAILED', async () => {
+  for (const scenario of [
+    {
+      asyncStatus: 'OK | state=NeedsLogin | loginURLReady=true | tun=false',
+      wantVpnStatus: 'Sign in to Tailscale before connecting',
+      wantFailedEvent: false
+    },
+    {
+      asyncStatus: 'FAILED | backend start | private state upgrade',
+      wantVpnStatus: 'FAILED | VPN preflight | configuration unavailable',
+      wantFailedEvent: true
+    }
+  ]) {
+    let configCalls = 0;
+    let statusPolls = 0;
+    const f = createControllerFixture({
+      backendStatus: 'STOPPED | backend not started'
+    });
+    f.ctrl.vpnCommandGateway.requestVpnConfig = async () => {
+      configCalls++;
+      return 'FAILED | VPN config | backend not ready';
+    };
+    f.ctrl.vpnCommandGateway.backendStatusAsync = async () => {
+      statusPolls++;
+      return statusPolls >= 2 ? scenario.asyncStatus : 'OK | backend starting | phase=netns-disabled';
+    };
+    f.scope.setTimeout = cb => queueMicrotask(cb);
+    f.ctrl.startBackendReadinessPolling = () => {};
+    const cmdId = f.ctrl.vpnCommandStateMachine.begin(f.scope.VpnCoreCommand.CONNECT);
+    f.ctrl.connectCommandId = cmdId;
+    f.state.connectInProgress = true;
+
+    await f.ctrl.startVpnProbe(cmdId);
+
+    assert.ok(configCalls <= 12, `recovery loop must break early instead of polling 200 times (got ${configCalls})`);
+    assert.equal(f.state.vpnStatus, scenario.wantVpnStatus);
+    assert.equal(
+      f.calls.events.some(e => e[0] === 'backend_start_failed' && e[1] === 'private_state_upgrade'),
+      scenario.wantFailedEvent
+    );
+  }
 });

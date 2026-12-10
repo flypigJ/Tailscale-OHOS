@@ -566,6 +566,7 @@ export struct BridgeStatus {
     getCacheDir: (): string => this.abilityContext().cacheDir,
     getLifecycleGeneration: (): number => this.lifecycleGeneration,
     isAppShellReady: (): boolean => this.appShellReady,
+    isAppInForeground: (): boolean => this.remoteStreamAppInForeground,
     isAppLockRequired: (): boolean => this.appLockRequired,
     isLogoutInProgress: (): boolean => this.logoutInProgress,
     isDiagnosticActionInProgress: (): boolean => this.diagnosticActionInProgress,

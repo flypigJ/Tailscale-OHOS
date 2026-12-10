@@ -1,16 +1,27 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+	"tailscale.com/client/local"
 	"tailscale.com/hostinfo"
+	"tailscale.com/ipn"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/net/memnet"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/key"
+	"tailscale.com/types/views"
 )
 
 func TestStopReleasesProductionStateLease(t *testing.T) {
@@ -327,5 +338,181 @@ func TestRestartWithTunFallsBackWithLiveDescriptorWhenPendingTunClosed(t *testin
 	}
 	if _, fdErr := unix.FcntlInt(fallbackFile.Fd(), unix.F_GETFD, 0); fdErr != nil {
 		t.Fatalf("fallback TUN descriptor was already closed: %v", fdErr)
+	}
+}
+
+func TestSetStartErrorForReleasesServerAndLeaseAllowingRetry(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Chmod(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const controlURL = "https://controlplane.tailscale.com"
+	profile := controlServerStateDir(base, controlURL)
+	if err := os.MkdirAll(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(profile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := prepareEngineStateUpgrade(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	device, err := newHarmonyTunDevice(int(reader.Fd()), 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := int(device.File().Fd())
+	server := &tsnet.Server{ControlURL: controlURL}
+	controller := &backendController{
+		server:      server,
+		engineLease: lease,
+		tunDevice:   device,
+		starting:    true,
+		generation:  1,
+		stateDir:    profile,
+		dnsInput: dnsStartupInput{
+			sequence:       2,
+			staged:         true,
+			enabled:        true,
+			tailnetEnabled: true,
+			resolvers:      []string{"192.0.2.53"},
+		},
+	}
+
+	controller.setStartErrorFor(server, 1, errors.New("boom"))
+	if got := controller.status(); got != "FAILED | backend start | boom" {
+		t.Fatalf("status() after setStartErrorFor = %q", got)
+	}
+	if controller.server != nil || controller.engineLease != nil || controller.tunDevice != nil || controller.starting {
+		t.Fatalf("setStartErrorFor retained resources: server=%v lease=%v tun=%v starting=%v",
+			controller.server != nil, controller.engineLease != nil, controller.tunDevice != nil, controller.starting)
+	}
+	if controller.dnsInput.staged || controller.dnsInput.enabled || controller.dnsInput.tailnetEnabled ||
+		controller.dnsInput.resolvers != nil || controller.dnsInput.sequence != 2 {
+		t.Fatalf("setStartErrorFor left dirty dnsInput or clobbered sequence: %+v", controller.dnsInput)
+	}
+	if _, fdErr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); fdErr != unix.EBADF {
+		t.Fatalf("failed startup TUN descriptor was not closed: %v", fdErr)
+	}
+	reopened, err := acquireEngineStateLease(profile)
+	if err != nil {
+		t.Fatalf("setStartErrorFor leaked engine state lock: %v", err)
+	}
+	reopened.Close()
+
+	// Subsequent retry must not be swallowed by a stale server guard.
+	retryResult := controller.startWithDevice(base, "test", "not-a-url", nil)
+	if retryResult != "FAILED | backend start | invalid control server" {
+		t.Fatalf("retry startWithDevice = %q, want invalid control server", retryResult)
+	}
+}
+
+func TestVpnConfigOpportunisticallyRestoresPersistedExitNodeAfterTimeout(t *testing.T) {
+	stateDir := t.TempDir()
+	if err := writeExitNodeChoice(stateDir, "peer-exit"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeNetworkPreferences(stateDir, networkPreferences{
+		RouteAll:               false,
+		ExitNodeAllowLANAccess: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	allowedIPs := views.SliceOf([]netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/0"),
+		netip.MustParsePrefix("::/0"),
+	})
+	var mu sync.Mutex
+	currentPrefs := ipn.Prefs{RouteAll: true, ExitNodeID: ""}
+	patchCalls := 0
+	listener := memnet.Listen("local-tailscaled.sock:80")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/localapi/v0/status":
+			status := ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")},
+				Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+					key.NewNode().Public(): {
+						ID:             tailcfg.StableNodeID("peer-exit"),
+						HostName:       "exit-node",
+						ExitNodeOption: true,
+						AllowedIPs:     &allowedIPs,
+					},
+				},
+			}
+			json.NewEncoder(w).Encode(status)
+		case "/localapi/v0/prefs":
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Method == http.MethodPatch {
+				var mp ipn.MaskedPrefs
+				if err := json.NewDecoder(r.Body).Decode(&mp); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				patchCalls++
+				if mp.RouteAllSet {
+					currentPrefs.RouteAll = mp.RouteAll
+				}
+				if mp.CorpDNSSet {
+					currentPrefs.CorpDNS = mp.CorpDNS
+				}
+				if mp.ExitNodeAllowLANAccessSet {
+					currentPrefs.ExitNodeAllowLANAccess = mp.ExitNodeAllowLANAccess
+				}
+				if mp.ExitNodeIDSet {
+					currentPrefs.ExitNodeID = mp.ExitNodeID
+				}
+			}
+			json.NewEncoder(w).Encode(currentPrefs)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})}
+	go srv.Serve(listener)
+	defer srv.Close()
+
+	server := &tsnet.Server{ControlURL: "https://controlplane.tailscale.com"}
+	client := &local.Client{OmitAuth: true, Dial: listener.Dial}
+	controller := &backendController{
+		server:     server,
+		client:     client,
+		stateDir:   stateDir,
+		generation: 1,
+		dnsInput:   dnsStartupInput{tailnetEnabled: true},
+	}
+
+	got := controller.vpnConfig()
+	if got != "100.64.0.9||0.0.0.0/0,::/0" {
+		t.Fatalf("vpnConfig() = %q, want 100.64.0.9||0.0.0.0/0,::/0", got)
+	}
+	if patchCalls != 1 {
+		t.Fatalf("EditPrefs patchCalls = %d, want 1", patchCalls)
+	}
+	mu.Lock()
+	if currentPrefs.ExitNodeID != tailcfg.StableNodeID("peer-exit") || currentPrefs.RouteAll || !currentPrefs.ExitNodeAllowLANAccess || !currentPrefs.CorpDNS {
+		t.Fatalf("restored prefs = %+v", currentPrefs)
+	}
+	mu.Unlock()
+
+	// Unknown/unavailable exit node must remain fail-closed without patching prefs.
+	if err := writeExitNodeChoice(stateDir, "missing-exit"); err != nil {
+		t.Fatal(err)
+	}
+	gotMissing := controller.vpnConfig()
+	if gotMissing != "FAILED | VPN config | exit node restore pending" {
+		t.Fatalf("vpnConfig() with missing exit node = %q", gotMissing)
+	}
+	if patchCalls != 1 {
+		t.Fatalf("missing exit node unexpectedly patched prefs: patchCalls=%d", patchCalls)
 	}
 }
