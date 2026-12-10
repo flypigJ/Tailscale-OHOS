@@ -20,8 +20,8 @@ export interface ReleaseChangelogDefinition {
 
 export const RELEASE_CHANGELOG_ENTRIES: ReleaseChangelogDefinition[] = [
   {
-    versionName: '2.2.0',
-    versionCode: 200000020,
+    versionName: '2.2.1',
+    versionCode: 200000021,
     releaseDateZh: '2026年12月7日',
     releaseDateEn: 'December 7, 2026',
     changesZh: [
